@@ -89,10 +89,24 @@ function addStaticWidgets(node) {
       node.setDirtyCanvas(true, true);
     });
   });
+  const addFolderButton = makeButtonWidget("charlierz_lora_add_folder", "📂 Add from Folder", async (event) => {
+    await chooseLoraFolder(event, (folder) => {
+      if (!folder) return;
+      addLorasFromFolder(node, folder);
+      addStaticWidgets(node);
+      resizeToFit(node);
+      node.setDirtyCanvas(true, true);
+    });
+  });
+  const resortButton = makeButtonWidget("charlierz_lora_resort", "🔤 Sort", () => {
+    resortLoras(node);
+  });
   node.addCustomWidget(topSpacer);
   node.addCustomWidget(makeHeaderWidget());
   node.addCustomWidget(addSpacer);
   node.addCustomWidget(addButton);
+  node.addCustomWidget(addFolderButton);
+  node.addCustomWidget(resortButton);
   orderWidgets(node);
 }
 
@@ -102,9 +116,18 @@ function orderWidgets(node) {
   const header = widgets.find((widget) => widget.name === "charlierz_lora_header");
   const addSpacer = widgets.find((widget) => widget.name === "charlierz_lora_add_spacer");
   const add = widgets.find((widget) => widget.name === "charlierz_lora_add");
+  const addFolder = widgets.find((widget) => widget.name === "charlierz_lora_add_folder");
+  const resort = widgets.find((widget) => widget.name === "charlierz_lora_resort");
   const loras = widgets.filter((widget) => widget.name?.startsWith("lora_"));
   const others = widgets.filter(
-    (widget) => widget !== topSpacer && widget !== header && widget !== addSpacer && widget !== add && !widget.name?.startsWith("lora_"),
+    (widget) =>
+      widget !== topSpacer &&
+      widget !== header &&
+      widget !== addSpacer &&
+      widget !== add &&
+      widget !== addFolder &&
+      widget !== resort &&
+      !widget.name?.startsWith("lora_"),
   );
   node.widgets = [
     ...others,
@@ -112,8 +135,63 @@ function orderWidgets(node) {
     ...(header ? [header] : []),
     ...loras,
     ...(addSpacer ? [addSpacer] : []),
-    ...(add ? [add] : []),
+    ...[add, addFolder, resort].filter(Boolean),
   ];
+}
+
+function resortLoras(node) {
+  const loras = getLoraWidgets(node).sort((a, b) =>
+    String(a.value?.lora || "")
+      .toLowerCase()
+      .localeCompare(String(b.value?.lora || "").toLowerCase()),
+  );
+  const loraSet = new Set(loras);
+  let index = 0;
+  node.widgets = node.widgets.map((widget) => (loraSet.has(widget) ? loras[index++] : widget));
+  for (const [loraIndex, widget] of loras.entries()) widget.name = `lora_${loraIndex + 1}`;
+  node._charlierzLoraCounter = loras.length;
+  node.setDirtyCanvas(true, true);
+}
+
+function addLorasFromFolder(node, folder) {
+  const prefix = `${folder}/`;
+  const existing = new Set(getLoraWidgets(node).map((widget) => widget.value?.lora).filter(Boolean));
+  getFallbackLoras()
+    .then((loras) => loras.filter((lora) => lora.startsWith(prefix) && !existing.has(lora)))
+    .then((matches) => {
+      for (const lora of matches) addLoraWidget(node, { on: true, lora, strength: 1, strengthTwo: null });
+      resizeToFit(node);
+      node.setDirtyCanvas(true, true);
+    });
+}
+
+async function chooseLoraFolder(event, onChoose) {
+  const loras = await getFallbackLoras();
+  const folders = [...new Set(loras.flatMap((lora) => ancestorFolders(lora)))].sort();
+  if (!folders.length) {
+    app.ui?.dialog?.show?.("No lora folders found");
+    return;
+  }
+  new LiteGraph.ContextMenu(
+    folders.map((folder) => ({ content: folder, callback: () => onChoose(folder) })),
+    {
+      event,
+      title: "Load all loras from folder",
+      className: "dark",
+      scale: Math.max(1, app.canvas.ds?.scale ?? 1),
+    },
+  );
+}
+
+function ancestorFolders(lora) {
+  const parts = String(lora).split("/");
+  parts.pop();
+  const folders = [];
+  while (parts.length) {
+    folders.push(parts.join("/"));
+    parts.pop();
+  }
+  return folders;
 }
 
 function addLoraWidget(node, value) {
@@ -141,6 +219,7 @@ function makeSpacerWidget(name, height) {
     name,
     type: "custom",
     value: null,
+    serialize: false,
     options: { serialize: false },
     draw() {},
     computeSize(width) {
@@ -154,6 +233,7 @@ function makeHeaderWidget() {
     name: "charlierz_lora_header",
     type: "custom",
     value: null,
+    serialize: false,
     options: { serialize: false },
     draw(ctx, node, width, y, height) {
       const widgets = getLoraWidgets(node);
@@ -196,6 +276,7 @@ function makeButtonWidget(name, label, callback) {
     name,
     type: "custom",
     value: null,
+    serialize: false,
     options: { serialize: false },
     draw(ctx, _node, width, y, height) {
       drawWidgetButton(ctx, { size: [width - 30, height], pos: [15, y] }, label, false);

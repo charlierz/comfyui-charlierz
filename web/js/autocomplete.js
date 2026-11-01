@@ -364,6 +364,15 @@ class TagPopup {
     if (item) this.onSelect?.(item);
   }
 
+  markAlreadyUsed(tag) {
+    const normalized = normalizeTag(tag);
+    for (const item of this.list.children) {
+      if (normalizeTag(item.dataset.tag) === normalized) {
+        item.classList.add("already-used");
+      }
+    }
+  }
+
   #highlightSelected() {
     [...this.list.children].forEach((item, index) => {
       item.classList.toggle("selected", index === this.selectedIndex);
@@ -395,6 +404,8 @@ export class PromptHelperAutocomplete {
     this.relatedRequestId = 0;
     this.autocompleteRequestId = 0;
     this.pendingAutocompleteRequest = null;
+    this.keepRelatedPopupOpenUntil = 0;
+    this.keepCharacterPopupOpenUntil = 0;
     this.#initializeRelatedMethodSelector();
     document.addEventListener("keydown", (event) =>
       this.#handleDocumentKeyDown(event),
@@ -544,10 +555,14 @@ export class PromptHelperAutocomplete {
   }
 
   async #handleInput(event) {
-    this.currentRelatedRequest = null;
-    this.relatedRequestId += 1;
-    this.relatedPopup.hide();
-    this.characterTagsPopup.hide();
+    if (Date.now() >= this.keepRelatedPopupOpenUntil) {
+      this.currentRelatedRequest = null;
+      this.relatedRequestId += 1;
+      this.relatedPopup.hide();
+    }
+    if (Date.now() >= this.keepCharacterPopupOpenUntil) {
+      this.characterTagsPopup.hide();
+    }
 
     const partial = getCurrentPartialTag(event.target);
     if (!partial) {
@@ -670,6 +685,11 @@ export class PromptHelperAutocomplete {
   async #handleClick(event) {
     const textarea = event.target;
     const config = this.textareaConfig.get(textarea);
+    if (this.autocompletePopup.isVisible()) {
+      this.autocompleteRequestId += 1;
+      this.pendingAutocompleteRequest = null;
+      this.autocompletePopup.hide();
+    }
     if (!config?.enableRelatedTags) return;
 
     if (this.#isAutocompleteTakingPrecedence(textarea)) {
@@ -769,6 +789,12 @@ export class PromptHelperAutocomplete {
   #handleBlur(event) {
     const blurredTextarea = event.target;
     setTimeout(() => {
+      if (
+        Date.now() < this.keepRelatedPopupOpenUntil ||
+        Date.now() < this.keepCharacterPopupOpenUntil
+      ) {
+        return;
+      }
       if (this.currentRelatedRequest?.textarea !== blurredTextarea) return;
 
       if (
@@ -805,6 +831,8 @@ export class PromptHelperAutocomplete {
     const tag = getTagValue(tagItem);
     if (!tag) return;
 
+    const relatedRequest = this.currentRelatedRequest;
+    this.keepRelatedPopupOpenUntil = Date.now() + 300;
     const nodeTextareas = this.nodeTextareas.get(node);
     const targetCategory = tagItem?.categories?.find((category) =>
       nodeTextareas?.has(category),
@@ -821,8 +849,13 @@ export class PromptHelperAutocomplete {
 
       insertText(textarea, insertAt, insertAt, `${prefix}${tag}`);
     }
-    this.currentRelatedRequest = null;
-    this.relatedPopup.hide();
+
+    this.currentRelatedRequest = relatedRequest;
+    this.relatedPopup.markAlreadyUsed(tag);
+    if (relatedRequest) {
+      positionBelowElement(this.relatedPopup.root, relatedRequest.textarea);
+      this.relatedPopup.root.style.display = "block";
+    }
   }
 
   #insertCharacterTags(node, category, tags) {
@@ -832,6 +865,7 @@ export class PromptHelperAutocomplete {
 
     const characterTags =
       tags ?? this.characterTagsPopup.currentCategories?.[category] ?? [];
+    this.keepCharacterPopupOpenUntil = Date.now() + 300;
     appendTags(textarea, characterTags);
   }
 }

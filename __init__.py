@@ -28,6 +28,12 @@ from .nodes.AnimaDetailerHooks import (
 )
 from .nodes.GenPipe import NODE_CLASS_MAPPINGS as GEN_PIPE_NCM
 from .nodes.GenPipe import NODE_DISPLAY_NAME_MAPPINGS as GEN_PIPE_NDNM
+from .nodes.FluxEditReferences import NODE_CLASS_MAPPINGS as FLUX_EDIT_REFERENCES_NCM
+from .nodes.FluxEditReferences import (
+    NODE_DISPLAY_NAME_MAPPINGS as FLUX_EDIT_REFERENCES_NDNM,
+)
+from .nodes.AVLatent import NODE_CLASS_MAPPINGS as AV_LATENT_NCM
+from .nodes.AVLatent import NODE_DISPLAY_NAME_MAPPINGS as AV_LATENT_NDNM
 from .nodes.LoraStack import NODE_CLASS_MAPPINGS as LORA_STACK_NCM
 from .nodes.LoraStack import NODE_DISPLAY_NAME_MAPPINGS as LORA_STACK_NDNM
 
@@ -42,6 +48,8 @@ NODE_CLASS_MAPPINGS = {
     **PROMPT_FREEZE_NCM,
     **ANIMA_DETAILER_HOOKS_NCM,
     **GEN_PIPE_NCM,
+    **FLUX_EDIT_REFERENCES_NCM,
+    **AV_LATENT_NCM,
     **LORA_STACK_NCM,
 }
 
@@ -56,6 +64,8 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     **PROMPT_FREEZE_NDNM,
     **ANIMA_DETAILER_HOOKS_NDNM,
     **GEN_PIPE_NDNM,
+    **FLUX_EDIT_REFERENCES_NDNM,
+    **AV_LATENT_NDNM,
     **LORA_STACK_NDNM,
 }
 
