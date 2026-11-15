@@ -7,7 +7,12 @@ import unittest
 
 import torch
 
-from nodes.h3_outpaint_geometry import keyframe_region, outpaint_geometry, pad_frames
+from nodes.h3_outpaint_geometry import (
+    keyframe_region,
+    outpaint_geometry,
+    pad_frames,
+    window_stride,
+)
 
 CORE = pathlib.Path(__file__).resolve().parents[1] / "nodes" / "h3_outpaint_core.py"
 
@@ -18,7 +23,7 @@ def _core_functions(*names):
     selected = [
         n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names
     ]
-    namespace = {"torch": torch}
+    namespace = {"torch": torch, "CONTEXT_FRAMES": 17, "WINDOW_STRIDE_FRAMES": 34}
     exec(compile(ast.Module(selected, []), str(CORE), "exec"), namespace)  # noqa: S102 - repository source
     return [namespace[n] for n in names]
 
@@ -77,6 +82,29 @@ class MaskAndKeyframeTests(unittest.TestCase):
         self.assertEqual((stop - start) % 2, 0)
         # 1280 canvas, 960 source: 10-token bands
         self.assertEqual(keyframe_region(10, 60, 80), (12, 2, 58))
+
+
+class WindowTests(unittest.TestCase):
+    def test_default_overlap_reproduces_upstream_windows(self):
+        (starts,) = _core_functions("_global_window_starts")
+        self.assertEqual(window_stride(56, 22), 34)
+        self.assertEqual(starts(277, 56), starts(277, 56, window_stride(56, 22)))
+        self.assertEqual(starts(277, 56), [0, 34, 68, 102, 136, 170, 204, 221])
+
+    def test_larger_windows_cover_the_clip_in_fewer_windows(self):
+        (starts,) = _core_functions("_global_window_starts")
+        windows = starts(277, 107, window_stride(107, 22))
+        self.assertEqual(windows, [0, 85, 170])
+        # every frame is covered and consecutive windows overlap by at least 22 frames
+        for a, b in zip(windows, windows[1:]):
+            self.assertGreaterEqual(a + 107 - b, 22)
+        self.assertEqual(windows[-1] + 107, 277)
+
+    def test_rejects_overlaps_off_the_chunk_grid(self):
+        for window, overlap in [(56, 20), (56, 56), (56, 73)]:
+            with self.subTest(window=window, overlap=overlap):
+                with self.assertRaises(ValueError):
+                    window_stride(window, overlap)
 
 
 class PaddingTests(unittest.TestCase):

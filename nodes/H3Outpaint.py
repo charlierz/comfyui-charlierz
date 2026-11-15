@@ -16,7 +16,7 @@ import logging
 
 import torch
 
-from .h3_outpaint_geometry import outpaint_geometry, pad_frames
+from .h3_outpaint_geometry import outpaint_geometry, pad_frames, window_stride
 
 WINDOW_CHOICES = ["56", "73", "90", "107", "124", "141", "158", "175", "192", "global"]
 AUDIO_SAMPLE_RATE = 32000
@@ -93,6 +93,16 @@ class H3FourSideOutpaint:
                     {"default": "lanczos"},
                 ),
                 "temporal_window_frames": (WINDOW_CHOICES, {"default": "56"}),
+                "window_overlap_frames": (
+                    "INT",
+                    {
+                        "default": 22,
+                        "min": 5,
+                        "max": 175,
+                        "step": 17,
+                        "tooltip": "Frames each window re-reads from the previous one; the stride is window minus overlap. 22 matches upstream at 56-frame windows.",
+                    },
+                ),
                 "seed": ("INT", {"default": 0, "min": 0, "max": 0xFFFFFFFFFFFFFFFF}),
                 "steps": ("INT", {"default": 20, "min": 1, "max": 100}),
                 "sampler_name": (
@@ -138,6 +148,7 @@ class H3FourSideOutpaint:
         scheduler,
         prompt,
         audio=None,
+        window_overlap_frames=22,
     ):
         import comfy.model_management
         from comfy_extras.nodes_minimax_h3 import FPS, temporal_shape
@@ -170,6 +181,11 @@ class H3FourSideOutpaint:
             if temporal_window_frames == "global"
             else min(int(temporal_window_frames), aligned_count)
         )
+        stride = (
+            window_stride(window, int(window_overlap_frames))
+            if window < aligned_count
+            else window
+        )
         device = comfy.model_management.intermediate_device()
         spatial_mask = _spatial_generation_mask(
             canvas_size // 16,
@@ -191,10 +207,11 @@ class H3FourSideOutpaint:
             spatial_mask,
             source_audio_latent,
             window,
+            stride,
         )
         # fl2va shows each window's opening source frame to Qwen as <Picture 1>.
         conditionings = []
-        for start in _global_window_starts(aligned_count, window):
+        for start in _global_window_starts(aligned_count, window, stride):
             frame = frames[start : start + 1].to(torch.float32).div_(255.0)
             conditionings.append(
                 clip.encode_from_tokens_scheduled(clip.tokenize(prompt, images=[frame]))
@@ -229,6 +246,7 @@ class H3FourSideOutpaint:
             frames=frame_count,
             aligned_frames=aligned_count,
             window_frames=window,
+            window_stride=stride,
             windows=len(window_specs),
             seed=int(seed),
             steps=int(steps),

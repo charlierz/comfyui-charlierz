@@ -1,7 +1,8 @@
 """H3 sliding-window outpaint sampling, derived from TwoAbove/ComfyUI-H3VideoOutpaint.
 
 Upstream commit 59b51eff76e58ff06e9908c98d1d2df22c465a1e (nodes.py), functions
-copied verbatim. Requires Comfy-Org/ComfyUI#16184 (positioned keyframes).
+copied verbatim except one change: the window stride is a parameter
+(upstream fixes it at 34 frames), threaded through the three window helpers. Requires Comfy-Org/ComfyUI#16184 (positioned keyframes).
 
 Upstream license:
 
@@ -51,10 +52,10 @@ def _fit_waveform(waveform, sample_count):
     return fitted
 
 
-def _global_window_starts(frame_count, window_frames):
+def _global_window_starts(frame_count, window_frames, stride=WINDOW_STRIDE_FRAMES):
     if frame_count == window_frames:
         return [0]
-    if window_frames <= WINDOW_STRIDE_FRAMES:
+    if window_frames <= stride or stride % CONTEXT_FRAMES:
         raise ValueError(
             f"H3 window size {window_frames} cannot preserve temporal overlap."
         )
@@ -65,16 +66,16 @@ def _global_window_starts(frame_count, window_frames):
             f"{window_frames}-frame phase-aligned windows."
         )
     return sorted(
-        {0, final_start, *range(0, final_start + 1, WINDOW_STRIDE_FRAMES)}
+        {0, final_start, *range(0, final_start + 1, stride)}
     )
 
 
-def _global_window_specs(frame_count, window_frames):
+def _global_window_specs(frame_count, window_frames, stride=WINDOW_STRIDE_FRAMES):
     _, window_video_t, window_audio_t = temporal_shape(window_frames)
     _, _, global_audio_t = temporal_shape(frame_count)
     final_start = frame_count - window_frames
     specs = []
-    for frame_start in _global_window_starts(frame_count, window_frames):
+    for frame_start in _global_window_starts(frame_count, window_frames, stride):
         video_start = frame_start // CONTEXT_FRAMES * CONTEXT_LATENT_T
         audio_start = (
             global_audio_t - window_audio_t
@@ -174,11 +175,12 @@ def _assemble_global_latent(
     spatial_mask,
     source_audio_latent,
     denoise_window_frames,
+    stride=WINDOW_STRIDE_FRAMES,
 ):
     aligned_count = int(source_frames.shape[0])
     _, global_video_t, global_audio_t = temporal_shape(aligned_count)
     specs, window_video_t, window_audio_t = _global_window_specs(
-        aligned_count, denoise_window_frames
+        aligned_count, denoise_window_frames, stride
     )
     latent_height = (source_frames.shape[1] + top + bottom) // 16
     latent_width = (source_frames.shape[2] + left + right) // 16

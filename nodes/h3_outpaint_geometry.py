@@ -73,6 +73,23 @@ def keyframe_region(
     return band_tokens + key_start, key_start, key_stop
 
 
+def window_stride(window: int, overlap: int) -> int:
+    """Frames between window starts for a given overlap.
+
+    Windows start on 17-frame chunks and H3 lengths are 17k + 5, so the
+    overlap must be 17j + 5 (22 reproduces upstream's 34-frame stride at 56).
+    """
+    if overlap % 17 != 5:
+        raise ValueError(
+            f"window_overlap_frames {overlap} must be 17k + 5 (5, 22, 39, ...)"
+        )
+    if not 0 < overlap < window:
+        raise ValueError(
+            f"window_overlap_frames {overlap} must be below the window ({window})"
+        )
+    return window - overlap
+
+
 def pad_frames(frames, aligned_count: int):
     """Repeat the last frame up to the H3 aligned count; the output is trimmed back later."""
     import torch
