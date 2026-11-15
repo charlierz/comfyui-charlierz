@@ -1,0 +1,101 @@
+from __future__ import annotations
+
+import ast
+import math
+import pathlib
+import unittest
+
+import torch
+
+from nodes.h3_outpaint_geometry import keyframe_region, outpaint_geometry, pad_frames
+
+CORE = pathlib.Path(__file__).resolve().parents[1] / "nodes" / "h3_outpaint_core.py"
+
+
+def _core_functions(*names):
+    """The exact upstream helpers, without importing ComfyUI."""
+    tree = ast.parse(CORE.read_text())
+    selected = [
+        n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names
+    ]
+    namespace = {"torch": torch}
+    exec(compile(ast.Module(selected, []), str(CORE), "exec"), namespace)  # noqa: S102 - repository source
+    return [namespace[n] for n in names]
+
+
+class GeometryTests(unittest.TestCase):
+    def test_starting_geometry(self):
+        g = outpaint_geometry(1152, 768)
+        self.assertEqual(g.band, 192)
+        self.assertAlmostEqual(g.scale, 1.5)
+        self.assertAlmostEqual(g.fov_degrees, 99.1, places=1)
+
+    def test_fov_matches_tangent_scaling(self):
+        g = outpaint_geometry(1280, 640)
+        expected = 2 * math.degrees(math.atan(2 * math.tan(math.radians(38))))
+        self.assertAlmostEqual(g.fov_degrees, expected)
+
+    def test_rejects_off_grid_sizes(self):
+        for canvas, source, message in [
+            (1150, 768, "multiple of 32"),
+            (1152, 760, "multiple of 16"),
+            (
+                1152,
+                752,
+                "two bands",
+            ),  # 400 px total: 200 per band is not a multiple of 16
+            (1152, 1152, "smaller"),
+            (1152, 1120, "narrower"),
+        ]:
+            with self.subTest(canvas=canvas, source=source):
+                with self.assertRaisesRegex(ValueError, message):
+                    outpaint_geometry(canvas, source)
+
+
+class MaskAndKeyframeTests(unittest.TestCase):
+    def test_four_sided_mask_pins_interior_and_frees_edge_rows(self):
+        (mask_fn,) = _core_functions("_pinned_span", "_spatial_generation_mask")[1:]
+        g = outpaint_geometry(1152, 768)
+        latent = g.canvas // 16  # 72
+        mask = mask_fn(latent, latent, g.source, g.source, g.band, g.band, "cpu")[0, 0]
+        band_tokens = g.band // 16  # 12
+        source_tokens = g.source // 16  # 48
+        pinned = (mask == 0).nonzero()
+        # Source occupies rows/cols 12..59; the band-facing edge row on each side stays free.
+        self.assertEqual(pinned[:, 0].min().item(), band_tokens + 1)
+        self.assertEqual(pinned[:, 0].max().item(), band_tokens + source_tokens - 2)
+        self.assertEqual(pinned[:, 1].min().item(), band_tokens + 1)
+        self.assertEqual(pinned[:, 1].max().item(), band_tokens + source_tokens - 2)
+        self.assertTrue(bool((mask[:band_tokens] == 1).all()))
+        self.assertTrue(bool((mask[:, -band_tokens:] == 1).all()))
+        self.assertEqual(int((mask == 0).sum()), (source_tokens - 2) ** 2)
+
+    def test_keyframe_is_patch_aligned_inside_pinned_rows(self):
+        offset, start, stop = keyframe_region(12, 48, 72)
+        self.assertEqual((offset, start, stop), (14, 2, 46))
+        self.assertEqual(offset % 2, 0)
+        self.assertEqual((stop - start) % 2, 0)
+        # 1280 canvas, 960 source: 10-token bands
+        self.assertEqual(keyframe_region(10, 60, 80), (12, 2, 58))
+
+
+class PaddingTests(unittest.TestCase):
+    def test_pads_with_last_frame_and_keeps_originals(self):
+        frames = (
+            torch.arange(6, dtype=torch.uint8)
+            .view(6, 1, 1, 1)
+            .expand(6, 2, 2, 3)
+            .clone()
+        )
+        padded = pad_frames(frames, 22)
+        self.assertEqual(padded.shape[0], 22)
+        self.assertTrue(torch.equal(padded[:6], frames))
+        self.assertTrue(bool((padded[6:] == 5).all()))
+
+    def test_rejects_shrinking(self):
+        with self.assertRaises(ValueError):
+            pad_frames(torch.zeros(10, 1, 1, 3), 5)
+
+
+if __name__ == "__main__":
+    unittest.main()
