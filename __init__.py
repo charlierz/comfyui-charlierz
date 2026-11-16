@@ -40,6 +40,8 @@ from .nodes.H3Outpaint import NODE_CLASS_MAPPINGS as H3_OUTPAINT_NCM
 from .nodes.H3Outpaint import NODE_DISPLAY_NAME_MAPPINGS as H3_OUTPAINT_NDNM
 from .nodes.H3Stereographic import NODE_CLASS_MAPPINGS as H3_STEREO_NCM
 from .nodes.H3Stereographic import NODE_DISPLAY_NAME_MAPPINGS as H3_STEREO_NDNM
+from .nodes.H3EdgeWarp import NODE_CLASS_MAPPINGS as H3_EDGE_NCM
+from .nodes.H3EdgeWarp import NODE_DISPLAY_NAME_MAPPINGS as H3_EDGE_NDNM
 
 NODE_CLASS_MAPPINGS = {
     **MATTING_NCM,
@@ -57,6 +59,7 @@ NODE_CLASS_MAPPINGS = {
     **LORA_STACK_NCM,
     **H3_OUTPAINT_NCM,
     **H3_STEREO_NCM,
+    **H3_EDGE_NCM,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
@@ -75,6 +78,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     **LORA_STACK_NDNM,
     **H3_OUTPAINT_NDNM,
     **H3_STEREO_NDNM,
+    **H3_EDGE_NDNM,
 }
 
 WEB_DIRECTORY = "./web"
