@@ -3,8 +3,11 @@
 The source frames are shrunk to ``source_size`` and centred on a square
 ``canvas_size`` canvas. H3 fills the bands in sequential temporal windows
 (sampler from TwoAbove/ComfyUI-H3VideoOutpaint, see ``h3_outpaint_core``).
-Outputs the canvas at sampling resolution, trimmed to the source frame count,
-the input audio unchanged, and the geometry as JSON.
+
+Two-stage use: run H3FourSideOutpaint at a low canvas and review its decoded
+preview; pass or save its video latent, upscale it with
+MinimaxH3LatentUpscaler3D to the final canvas, then H3OutpaintRefine pins the
+full-resolution source in the centre and partially re-noises the bands.
 """
 
 from __future__ import annotations
@@ -13,6 +16,7 @@ import gc
 import inspect
 import json
 import logging
+import os
 
 import torch
 
@@ -62,71 +66,236 @@ def _audio_latent(audio_vae, audio, frame_count, fps):
     return audio_vae.encode(waveform.movedim(1, -1))
 
 
+def fill_masked(video, mask, init):
+    """Where the noise mask is free (> 0), take ``init``; keep pinned source tokens."""
+    if tuple(init.shape) != tuple(video.shape):
+        raise ValueError(
+            f"init latent {tuple(init.shape)} does not match the canvas latent "
+            f"{tuple(video.shape)}; upscale stage 1 to canvas_size first"
+        )
+    return torch.where(mask > 0, init.to(video), video)
+
+
+def _run_outpaint(
+    model,
+    clip,
+    video_vae,
+    audio_vae,
+    images,
+    audio,
+    canvas_size,
+    source_size,
+    resize_method,
+    temporal_window_frames,
+    window_overlap_frames,
+    seed,
+    steps,
+    sampler_name,
+    scheduler,
+    prompt,
+    init_video=None,
+    denoise=1.0,
+):
+    """Shared sampler for both stages. Returns (wide frames, video latent, info)."""
+    import comfy.model_management
+    import comfy.nested_tensor
+    from comfy_extras.nodes_minimax_h3 import FPS, temporal_shape
+
+    from .h3_outpaint_core import (
+        _assemble_global_latent,
+        _global_window_starts,
+        _sample_sliding_latent,
+        _spatial_generation_mask,
+    )
+
+    _require_positioned_keyframes()
+    if images.shape[1] != images.shape[2]:
+        raise ValueError(
+            f"source frames must be square, got {images.shape[2]}x{images.shape[1]}"
+        )
+    geometry = outpaint_geometry(canvas_size, source_size, resize_method)
+    band = geometry.band
+    frame_count = int(images.shape[0])
+    aligned_count = temporal_shape(frame_count)[0]
+
+    frames = pad_frames(_shrink(images, source_size, resize_method), aligned_count)
+
+    source_audio_latent = None
+    if audio is not None:
+        source_audio_latent = _audio_latent(audio_vae, audio, frame_count, FPS)
+
+    window = (
+        aligned_count
+        if temporal_window_frames == "global"
+        else min(int(temporal_window_frames), aligned_count)
+    )
+    stride = (
+        window_stride(window, int(window_overlap_frames))
+        if window < aligned_count
+        else window
+    )
+    device = comfy.model_management.intermediate_device()
+    spatial_mask = _spatial_generation_mask(
+        canvas_size // 16,
+        canvas_size // 16,
+        source_size,
+        source_size,
+        band,
+        band,
+        device,
+    )
+    latent, window_shapes, window_specs = _assemble_global_latent(
+        frames,
+        frame_count,
+        video_vae,
+        band,
+        band,
+        band,
+        band,
+        spatial_mask,
+        source_audio_latent,
+        window,
+        stride,
+    )
+    if init_video is not None:
+        video, audio_latent = latent["samples"].unbind()
+        video_mask, _ = latent["noise_mask"].unbind()
+        video = fill_masked(video, video_mask, init_video)
+        latent["samples"] = comfy.nested_tensor.NestedTensor((video, audio_latent))
+    # fl2va shows each window's opening source frame to Qwen as <Picture 1>.
+    conditionings = []
+    for start in _global_window_starts(aligned_count, window, stride):
+        frame = frames[start : start + 1].to(torch.float32).div_(255.0)
+        conditionings.append(
+            clip.encode_from_tokens_scheduled(clip.tokenize(prompt, images=[frame]))
+        )
+    sampled = _sample_sliding_latent(
+        model.clone(),
+        conditionings,
+        latent,
+        window_shapes,
+        window_specs,
+        video_vae,
+        int(seed),
+        int(steps),
+        sampler_name,
+        scheduler,
+        float(denoise),
+    )
+    sampled_video, _ = sampled["samples"].unbind()
+    del sampled, latent, spatial_mask, source_audio_latent, conditionings
+    comfy.model_management.unload_all_models()
+    gc.collect()
+    comfy.model_management.soft_empty_cache()
+
+    decoded = video_vae.decode(sampled_video)[0]
+    if decoded.shape[0] != aligned_count:
+        raise RuntimeError(
+            f"H3 VAE decoded {decoded.shape[0]} frames; expected {aligned_count}"
+        )
+    wide = decoded[:frame_count].to(device="cpu", dtype=torch.float32).clamp_(0, 1)
+
+    info = geometry.as_dict()
+    info.update(
+        frames=frame_count,
+        aligned_frames=aligned_count,
+        window_frames=window,
+        window_stride=stride,
+        windows=len(window_specs),
+        seed=int(seed),
+        steps=int(steps),
+        denoise=float(denoise),
+        sampler=sampler_name,
+        scheduler=scheduler,
+        prompt=prompt,
+    )
+    return wide, sampled_video.to("cpu"), info
+
+
+def _save_latent(video_latent, info, prefix):
+    import folder_paths
+    import safetensors.torch
+
+    full_dir, name, counter, subfolder, _ = folder_paths.get_save_image_path(
+        prefix, folder_paths.get_output_directory()
+    )
+    path = os.path.join(full_dir, f"{name}_{counter:05}.safetensors")
+    safetensors.torch.save_file(
+        {"latent": video_latent.contiguous()},
+        path,
+        metadata={"h3_outpaint": json.dumps(info)},
+    )
+    return os.path.relpath(path, folder_paths.get_output_directory())
+
+
+def _common_inputs():
+    import comfy.samplers
+
+    return {
+        "model": ("MODEL",),
+        "clip": ("CLIP",),
+        "video_vae": ("VAE",),
+        "audio_vae": ("VAE",),
+        "images": ("IMAGE", {"tooltip": "Square source frames at 24 fps."}),
+        "canvas_size": ("INT", {"default": 1152, "min": 256, "max": 4096, "step": 32}),
+        "source_size": (
+            "INT",
+            {
+                "default": 768,
+                "min": 128,
+                "max": 4096,
+                "step": 16,
+                "tooltip": "Side of the shrunk, centred source inside the canvas.",
+            },
+        ),
+        "resize_method": (["lanczos", "area", "bicubic"], {"default": "lanczos"}),
+        "temporal_window_frames": (WINDOW_CHOICES, {"default": "56"}),
+        "window_overlap_frames": (
+            "INT",
+            {
+                "default": 22,
+                "min": 5,
+                "max": 175,
+                "step": 17,
+                "tooltip": "Frames each window re-reads from the previous one; the stride is window minus overlap. 22 matches upstream at 56-frame windows.",
+            },
+        ),
+        "seed": ("INT", {"default": 0, "min": 0, "max": 0xFFFFFFFFFFFFFFFF}),
+        "steps": ("INT", {"default": 20, "min": 1, "max": 100}),
+        "sampler_name": (
+            comfy.samplers.KSampler.SAMPLERS,
+            {"default": "res_multistep"},
+        ),
+        "scheduler": (comfy.samplers.KSampler.SCHEDULERS, {"default": "simple"}),
+        "prompt": ("STRING", {"default": "", "multiline": True}),
+    }
+
+
+AUDIO_INPUT = (
+    "AUDIO",
+    {"tooltip": "Source audio: H3 context and passed through unchanged."},
+)
+
+
 class H3FourSideOutpaint:
     @classmethod
     def INPUT_TYPES(cls):
-        import comfy.samplers
-
         return {
-            "required": {
-                "model": ("MODEL",),
-                "clip": ("CLIP",),
-                "video_vae": ("VAE",),
-                "audio_vae": ("VAE",),
-                "images": ("IMAGE", {"tooltip": "Square source frames at 24 fps."}),
-                "canvas_size": (
-                    "INT",
-                    {"default": 1152, "min": 256, "max": 4096, "step": 32},
-                ),
-                "source_size": (
-                    "INT",
-                    {
-                        "default": 768,
-                        "min": 128,
-                        "max": 4096,
-                        "step": 16,
-                        "tooltip": "Side of the shrunk, centred source inside the canvas.",
-                    },
-                ),
-                "resize_method": (
-                    ["lanczos", "area", "bicubic"],
-                    {"default": "lanczos"},
-                ),
-                "temporal_window_frames": (WINDOW_CHOICES, {"default": "56"}),
-                "window_overlap_frames": (
-                    "INT",
-                    {
-                        "default": 22,
-                        "min": 5,
-                        "max": 175,
-                        "step": 17,
-                        "tooltip": "Frames each window re-reads from the previous one; the stride is window minus overlap. 22 matches upstream at 56-frame windows.",
-                    },
-                ),
-                "seed": ("INT", {"default": 0, "min": 0, "max": 0xFFFFFFFFFFFFFFFF}),
-                "steps": ("INT", {"default": 20, "min": 1, "max": 100}),
-                "sampler_name": (
-                    comfy.samplers.KSampler.SAMPLERS,
-                    {"default": "res_multistep"},
-                ),
-                "scheduler": (
-                    comfy.samplers.KSampler.SCHEDULERS,
-                    {"default": "simple"},
-                ),
-                "prompt": ("STRING", {"default": "", "multiline": True}),
-            },
+            "required": _common_inputs(),
             "optional": {
-                "audio": (
-                    "AUDIO",
+                "audio": AUDIO_INPUT,
+                "latent_prefix": (
+                    "STRING",
                     {
-                        "tooltip": "Source audio: H3 context and passed through unchanged."
+                        "default": "",
+                        "tooltip": "If set, also save the video latent under the output directory for a later H3 Outpaint Refine run.",
                     },
                 ),
             },
         }
 
-    RETURN_TYPES = ("IMAGE", "AUDIO", "STRING")
-    RETURN_NAMES = ("wide_layer", "audio", "geometry")
+    RETURN_TYPES = ("IMAGE", "AUDIO", "STRING", "LATENT")
+    RETURN_NAMES = ("wide_layer", "audio", "geometry", "video_latent")
     FUNCTION = "outpaint"
     CATEGORY = "charlierz/video"
     DESCRIPTION = "Shrink a square video into a larger square canvas and let MiniMax H3 fill all four bands."
@@ -149,114 +318,138 @@ class H3FourSideOutpaint:
         prompt,
         audio=None,
         window_overlap_frames=22,
+        latent_prefix="",
     ):
-        import comfy.model_management
-        from comfy_extras.nodes_minimax_h3 import FPS, temporal_shape
-
-        from .h3_outpaint_core import (
-            _assemble_global_latent,
-            _global_window_starts,
-            _sample_sliding_latent,
-            _spatial_generation_mask,
-        )
-
-        _require_positioned_keyframes()
-        if images.shape[1] != images.shape[2]:
-            raise ValueError(
-                f"source frames must be square, got {images.shape[2]}x{images.shape[1]}"
-            )
-        geometry = outpaint_geometry(canvas_size, source_size, resize_method)
-        band = geometry.band
-        frame_count = int(images.shape[0])
-        aligned_count = temporal_shape(frame_count)[0]
-
-        frames = pad_frames(_shrink(images, source_size, resize_method), aligned_count)
-
-        source_audio_latent = None
-        if audio is not None:
-            source_audio_latent = _audio_latent(audio_vae, audio, frame_count, FPS)
-
-        window = (
-            aligned_count
-            if temporal_window_frames == "global"
-            else min(int(temporal_window_frames), aligned_count)
-        )
-        stride = (
-            window_stride(window, int(window_overlap_frames))
-            if window < aligned_count
-            else window
-        )
-        device = comfy.model_management.intermediate_device()
-        spatial_mask = _spatial_generation_mask(
-            canvas_size // 16,
-            canvas_size // 16,
-            source_size,
-            source_size,
-            band,
-            band,
-            device,
-        )
-        latent, window_shapes, window_specs = _assemble_global_latent(
-            frames,
-            frame_count,
+        wide, video_latent, info = _run_outpaint(
+            model,
+            clip,
             video_vae,
-            band,
-            band,
-            band,
-            band,
-            spatial_mask,
-            source_audio_latent,
-            window,
-            stride,
-        )
-        # fl2va shows each window's opening source frame to Qwen as <Picture 1>.
-        conditionings = []
-        for start in _global_window_starts(aligned_count, window, stride):
-            frame = frames[start : start + 1].to(torch.float32).div_(255.0)
-            conditionings.append(
-                clip.encode_from_tokens_scheduled(clip.tokenize(prompt, images=[frame]))
-            )
-        sampled = _sample_sliding_latent(
-            model.clone(),
-            conditionings,
-            latent,
-            window_shapes,
-            window_specs,
-            video_vae,
-            int(seed),
-            int(steps),
+            audio_vae,
+            images,
+            audio,
+            canvas_size,
+            source_size,
+            resize_method,
+            temporal_window_frames,
+            window_overlap_frames,
+            seed,
+            steps,
             sampler_name,
             scheduler,
+            prompt,
         )
-        sampled_video, _ = sampled["samples"].unbind()
-        del sampled, latent, spatial_mask, source_audio_latent, conditionings
-        comfy.model_management.unload_all_models()
-        gc.collect()
-        comfy.model_management.soft_empty_cache()
-
-        decoded = video_vae.decode(sampled_video)[0]
-        if decoded.shape[0] != aligned_count:
-            raise RuntimeError(
-                f"H3 VAE decoded {decoded.shape[0]} frames; expected {aligned_count}"
-            )
-        wide = decoded[:frame_count].to(device="cpu", dtype=torch.float32).clamp_(0, 1)
-
-        info = geometry.as_dict()
-        info.update(
-            frames=frame_count,
-            aligned_frames=aligned_count,
-            window_frames=window,
-            window_stride=stride,
-            windows=len(window_specs),
-            seed=int(seed),
-            steps=int(steps),
-            sampler=sampler_name,
-            scheduler=scheduler,
-            prompt=prompt,
-        )
+        if latent_prefix:
+            info["latent_file"] = _save_latent(video_latent, info, latent_prefix)
         logging.info("[H3FourSideOutpaint] %s", json.dumps(info))
+        return (wide, audio, json.dumps(info), {"samples": video_latent})
+
+
+class H3OutpaintRefine:
+    @classmethod
+    def INPUT_TYPES(cls):
+        inputs = _common_inputs()
+        inputs["steps"] = ("INT", {"default": 8, "min": 1, "max": 100})
+        inputs["upscaled_latent"] = (
+            "LATENT",
+            {
+                "tooltip": "Stage-1 video latent upscaled to canvas_size (MinimaxH3LatentUpscaler3D)."
+            },
+        )
+        inputs["denoise"] = (
+            "FLOAT",
+            {"default": 0.5, "min": 0.05, "max": 1.0, "step": 0.05},
+        )
+        return {"required": inputs, "optional": {"audio": AUDIO_INPUT}}
+
+    RETURN_TYPES = ("IMAGE", "AUDIO", "STRING")
+    RETURN_NAMES = ("wide_layer", "audio", "geometry")
+    FUNCTION = "refine"
+    CATEGORY = "charlierz/video"
+    DESCRIPTION = "Refine an upscaled stage-1 outpaint latent at full canvas, re-pinning the full-resolution source in the centre."
+
+    def refine(
+        self,
+        model,
+        clip,
+        video_vae,
+        audio_vae,
+        images,
+        canvas_size,
+        source_size,
+        resize_method,
+        temporal_window_frames,
+        window_overlap_frames,
+        seed,
+        steps,
+        sampler_name,
+        scheduler,
+        prompt,
+        upscaled_latent,
+        denoise,
+        audio=None,
+    ):
+        wide, _, info = _run_outpaint(
+            model,
+            clip,
+            video_vae,
+            audio_vae,
+            images,
+            audio,
+            canvas_size,
+            source_size,
+            resize_method,
+            temporal_window_frames,
+            window_overlap_frames,
+            seed,
+            steps,
+            sampler_name,
+            scheduler,
+            prompt,
+            init_video=upscaled_latent["samples"],
+            denoise=denoise,
+        )
+        logging.info("[H3OutpaintRefine] %s", json.dumps(info))
         return (wide, audio, json.dumps(info))
 
 
-NODE_CLASS_MAPPINGS = {"H3FourSideOutpaint": H3FourSideOutpaint}
-NODE_DISPLAY_NAME_MAPPINGS = {"H3FourSideOutpaint": "H3 Four-Side Outpaint"}
+class H3OutpaintLoadLatent:
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "latent_file": (
+                    "STRING",
+                    {
+                        "default": "",
+                        "tooltip": "Path relative to the output directory, as reported in stage-1 geometry.",
+                    },
+                )
+            }
+        }
+
+    RETURN_TYPES = ("LATENT", "STRING")
+    RETURN_NAMES = ("video_latent", "geometry")
+    FUNCTION = "load"
+    CATEGORY = "charlierz/video"
+
+    def load(self, latent_file):
+        import folder_paths
+        import safetensors
+
+        path = os.path.join(folder_paths.get_output_directory(), latent_file)
+        with safetensors.safe_open(path, framework="pt") as f:
+            video = f.get_tensor("latent")
+            meta = (f.metadata() or {}).get("h3_outpaint", "{}")
+        return ({"samples": video}, meta)
+
+
+NODE_CLASS_MAPPINGS = {
+    "H3FourSideOutpaint": H3FourSideOutpaint,
+    "H3OutpaintRefine": H3OutpaintRefine,
+    "H3OutpaintLoadLatent": H3OutpaintLoadLatent,
+}
+NODE_DISPLAY_NAME_MAPPINGS = {
+    "H3FourSideOutpaint": "H3 Four-Side Outpaint",
+    "H3OutpaintRefine": "H3 Outpaint Refine",
+    "H3OutpaintLoadLatent": "H3 Outpaint Load Latent",
+}

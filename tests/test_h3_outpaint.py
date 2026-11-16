@@ -127,3 +127,38 @@ class PaddingTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RefineInitTests(unittest.TestCase):
+    def test_upscaled_latent_fills_free_tokens_and_source_stays_pinned(self):
+        from nodes.H3Outpaint import fill_masked
+
+        (mask_fn,) = _core_functions("_pinned_span", "_spatial_generation_mask")[1:]
+        # canvas 1152, source 768: 72x72 tokens, source spans 12..60
+        mask = (
+            mask_fn(72, 72, 768, 768, 192, 192, "cpu")
+            .unsqueeze(2)
+            .expand(1, 1, 3, 72, 72)
+        )
+        source = torch.zeros(1, 24, 3, 72, 72)
+        source[..., 12:60, 12:60] = 5.0
+        upscaled = torch.full((1, 24, 3, 72, 72), -1.0, dtype=torch.bfloat16)
+        out = fill_masked(source, mask, upscaled)
+        self.assertEqual(out.dtype, torch.float32)
+        self.assertTrue(
+            torch.all(out[..., 13:59, 13:59] == 5.0)
+        )  # pinned interior keeps the full-res source
+        self.assertTrue(
+            torch.all(out[..., :12, :] == -1.0)
+        )  # bands take the upscaled stage 1
+        self.assertTrue(torch.all(out[..., 12, 12:60] == -1.0))  # free edge row too
+
+    def test_rejects_latent_not_upscaled_to_canvas(self):
+        from nodes.H3Outpaint import fill_masked
+
+        with self.assertRaises(ValueError):
+            fill_masked(
+                torch.zeros(1, 24, 3, 72, 72),
+                torch.ones(1, 1, 3, 72, 72),
+                torch.zeros(1, 24, 3, 48, 48),
+            )

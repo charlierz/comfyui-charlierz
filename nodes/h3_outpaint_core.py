@@ -1,8 +1,11 @@
 """H3 sliding-window outpaint sampling, derived from TwoAbove/ComfyUI-H3VideoOutpaint.
 
 Upstream commit 59b51eff76e58ff06e9908c98d1d2df22c465a1e (nodes.py), functions
-copied verbatim except one change: the window stride is a parameter
-(upstream fixes it at 34 frames), threaded through the three window helpers. Requires Comfy-Org/ComfyUI#16184 (positioned keyframes).
+copied verbatim except two changes: the window stride is a parameter
+(upstream fixes it at 34 frames), threaded through the three window helpers,
+and _sample_sliding_latent takes a denoise (upstream always samples at 1.0)
+so a refine pass can partially re-noise an upscaled latent.
+Not auto-formatted, to keep diffs against upstream minimal. Requires Comfy-Org/ComfyUI#16184 (positioned keyframes).
 
 Upstream license:
 
@@ -302,6 +305,7 @@ def _sample_sliding_latent(
     steps,
     sampler_name,
     scheduler,
+    denoise=1.0,
 ):
     global_video, global_audio = latent["samples"].unbind()
     global_video_mask, global_audio_mask = latent["noise_mask"].unbind()
@@ -381,7 +385,7 @@ def _sample_sliding_latent(
             conditioned,
             conditioned,
             comfy.nested_tensor.NestedTensor((window_video, window_audio)),
-            denoise=1.0,
+            denoise=denoise,
             noise_mask=comfy.nested_tensor.NestedTensor(
                 (window_video_mask, window_audio_mask)
             ),
