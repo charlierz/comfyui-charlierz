@@ -66,6 +66,30 @@ def _audio_latent(audio_vae, audio, frame_count, fps):
     return audio_vae.encode(waveform.movedim(1, -1))
 
 
+def context_tokens(frames):
+    """Latent tokens covering ``frames`` context frames (1 + 4k)."""
+    if frames < 1 or (frames - 1) % 4:
+        raise ValueError(f"context_frames must be 1 + 4k frames, got {frames}")
+    return 1 + (frames - 1) // 4
+
+
+def pin_context(video, mask, context):
+    """Segment carry-over: the first tokens take the previous segment's encoded
+    canvas and are pinned (mask 0), as the core pins committed windows."""
+    count = context.shape[2]
+    if tuple(context.shape[:2]) + tuple(context.shape[3:]) != tuple(
+        video.shape[:2]
+    ) + tuple(video.shape[3:]):
+        raise ValueError(
+            f"context latent {tuple(context.shape)} does not match the canvas latent {tuple(video.shape)}"
+        )
+    video = video.clone()
+    mask = mask.clone()
+    video[:, :, :count] = context.to(video)
+    mask[:, :, :count] = 0.0
+    return video, mask
+
+
 def fill_masked(video, mask, init):
     """Where the noise mask is free (> 0), take ``init``; keep pinned source tokens."""
     if tuple(init.shape) != tuple(video.shape):
@@ -95,8 +119,14 @@ def _run_outpaint(
     prompt,
     init_video=None,
     denoise=1.0,
+    context_frames=None,
 ):
-    """Shared sampler for both stages. Returns (wide frames, video latent, info)."""
+    """Shared sampler for both stages. Returns (wide frames, video latent, info).
+
+    ``context_frames``: the previous segment's last canvas frames (1 + 4k),
+    which must equal this segment's first frames; they are encoded and pinned
+    so the segment continues the previous one.
+    """
     import comfy.model_management
     import comfy.nested_tensor
     from comfy_extras.nodes_minimax_h3 import FPS, temporal_shape
@@ -162,6 +192,27 @@ def _run_outpaint(
         video_mask, _ = latent["noise_mask"].unbind()
         video = fill_masked(video, video_mask, init_video)
         latent["samples"] = comfy.nested_tensor.NestedTensor((video, audio_latent))
+    if context_frames is not None:
+        count = int(context_frames.shape[0])
+        if count > frame_count:
+            raise ValueError(
+                f"context_frames {count} exceed the segment's {frame_count} frames"
+            )
+        if tuple(context_frames.shape[1:3]) != (canvas_size, canvas_size):
+            raise ValueError(
+                f"context frames must be {canvas_size}^2 canvas frames, got {tuple(context_frames.shape[1:3])}"
+            )
+        tokens = context_tokens(count)
+        encoded = video_vae.encode(context_frames[..., :3].to(torch.float32))[
+            :, :, :tokens
+        ]
+        video, audio_latent = latent["samples"].unbind()
+        video_mask, audio_mask = latent["noise_mask"].unbind()
+        video, video_mask = pin_context(video, video_mask, encoded)
+        latent["samples"] = comfy.nested_tensor.NestedTensor((video, audio_latent))
+        latent["noise_mask"] = comfy.nested_tensor.NestedTensor(
+            (video_mask, audio_mask)
+        )
     # fl2va shows each window's opening source frame to Qwen as <Picture 1>.
     conditionings = []
     for start in _global_window_starts(aligned_count, window, stride):
@@ -199,6 +250,7 @@ def _run_outpaint(
     info.update(
         frames=frame_count,
         aligned_frames=aligned_count,
+        context_frames=0 if context_frames is None else int(context_frames.shape[0]),
         window_frames=window,
         window_stride=stride,
         windows=len(window_specs),
@@ -271,6 +323,13 @@ def _common_inputs():
     }
 
 
+CONTEXT_INPUT = (
+    "IMAGE",
+    {
+        "tooltip": "Segmented runs: the previous segment's last canvas frames (1 + 4k, e.g. 21), equal to this segment's first frames. They are pinned so the segment continues it.",
+    },
+)
+
 AUDIO_INPUT = (
     "AUDIO",
     {"tooltip": "Source audio: H3 context and passed through unchanged."},
@@ -291,6 +350,7 @@ class H3FourSideOutpaint:
                         "tooltip": "If set, also save the video latent under the output directory for a later H3 Outpaint Refine run.",
                     },
                 ),
+                "context_frames": CONTEXT_INPUT,
             },
         }
 
@@ -319,6 +379,7 @@ class H3FourSideOutpaint:
         audio=None,
         window_overlap_frames=22,
         latent_prefix="",
+        context_frames=None,
     ):
         wide, video_latent, info = _run_outpaint(
             model,
@@ -337,6 +398,7 @@ class H3FourSideOutpaint:
             sampler_name,
             scheduler,
             prompt,
+            context_frames=context_frames,
         )
         if latent_prefix:
             info["latent_file"] = _save_latent(video_latent, info, latent_prefix)
@@ -359,7 +421,10 @@ class H3OutpaintRefine:
             "FLOAT",
             {"default": 0.5, "min": 0.05, "max": 1.0, "step": 0.05},
         )
-        return {"required": inputs, "optional": {"audio": AUDIO_INPUT}}
+        return {
+            "required": inputs,
+            "optional": {"audio": AUDIO_INPUT, "context_frames": CONTEXT_INPUT},
+        }
 
     RETURN_TYPES = ("IMAGE", "AUDIO", "STRING")
     RETURN_NAMES = ("wide_layer", "audio", "geometry")
@@ -387,6 +452,7 @@ class H3OutpaintRefine:
         upscaled_latent,
         denoise,
         audio=None,
+        context_frames=None,
     ):
         wide, _, info = _run_outpaint(
             model,
@@ -407,6 +473,7 @@ class H3OutpaintRefine:
             prompt,
             init_video=upscaled_latent["samples"],
             denoise=denoise,
+            context_frames=context_frames,
         )
         logging.info("[H3OutpaintRefine] %s", json.dumps(info))
         return (wide, audio, json.dumps(info))
