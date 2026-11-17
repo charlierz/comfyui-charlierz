@@ -20,7 +20,12 @@ import os
 
 import torch
 
-from .h3_outpaint_geometry import outpaint_geometry, pad_frames, window_stride
+from .h3_outpaint_geometry import (
+    outpaint_geometry,
+    pad_frames,
+    vertical_bands,
+    window_stride,
+)
 
 WINDOW_CHOICES = ["56", "73", "90", "107", "124", "141", "158", "175", "192", "global"]
 AUDIO_SAMPLE_RATE = 32000
@@ -120,6 +125,7 @@ def _run_outpaint(
     init_video=None,
     denoise=1.0,
     context_frames=None,
+    source_offset_y=0,
 ):
     """Shared sampler for both stages. Returns (wide frames, video latent, info).
 
@@ -145,6 +151,7 @@ def _run_outpaint(
         )
     geometry = outpaint_geometry(canvas_size, source_size, resize_method)
     band = geometry.band
+    top, bottom = vertical_bands(band, int(source_offset_y))
     frame_count = int(images.shape[0])
     aligned_count = temporal_shape(frame_count)[0]
 
@@ -171,7 +178,7 @@ def _run_outpaint(
         source_size,
         source_size,
         band,
-        band,
+        top,
         device,
     )
     latent, window_shapes, window_specs = _assemble_global_latent(
@@ -179,9 +186,9 @@ def _run_outpaint(
         frame_count,
         video_vae,
         band,
+        top,
         band,
-        band,
-        band,
+        bottom,
         spatial_mask,
         source_audio_latent,
         window,
@@ -251,6 +258,9 @@ def _run_outpaint(
         frames=frame_count,
         aligned_frames=aligned_count,
         context_frames=0 if context_frames is None else int(context_frames.shape[0]),
+        source_offset_y=int(source_offset_y),
+        band_top=top,
+        band_bottom=bottom,
         window_frames=window,
         window_stride=stride,
         windows=len(window_specs),
@@ -323,6 +333,17 @@ def _common_inputs():
     }
 
 
+OFFSET_INPUT = (
+    "INT",
+    {
+        "default": 0,
+        "min": -2048,
+        "max": 2048,
+        "step": 16,
+        "tooltip": "Asymmetric placement: source centre this many px below the canvas centre (negative: above). Refine: use stage-1 offset x canvas ratio.",
+    },
+)
+
 CONTEXT_INPUT = (
     "IMAGE",
     {
@@ -351,6 +372,7 @@ class H3FourSideOutpaint:
                     },
                 ),
                 "context_frames": CONTEXT_INPUT,
+                "source_offset_y": OFFSET_INPUT,
             },
         }
 
@@ -380,6 +402,7 @@ class H3FourSideOutpaint:
         window_overlap_frames=22,
         latent_prefix="",
         context_frames=None,
+        source_offset_y=0,
     ):
         wide, video_latent, info = _run_outpaint(
             model,
@@ -399,6 +422,7 @@ class H3FourSideOutpaint:
             scheduler,
             prompt,
             context_frames=context_frames,
+            source_offset_y=source_offset_y,
         )
         if latent_prefix:
             info["latent_file"] = _save_latent(video_latent, info, latent_prefix)
@@ -423,7 +447,11 @@ class H3OutpaintRefine:
         )
         return {
             "required": inputs,
-            "optional": {"audio": AUDIO_INPUT, "context_frames": CONTEXT_INPUT},
+            "optional": {
+                "audio": AUDIO_INPUT,
+                "context_frames": CONTEXT_INPUT,
+                "source_offset_y": OFFSET_INPUT,
+            },
         }
 
     RETURN_TYPES = ("IMAGE", "AUDIO", "STRING")
@@ -453,6 +481,7 @@ class H3OutpaintRefine:
         denoise,
         audio=None,
         context_frames=None,
+        source_offset_y=0,
     ):
         wide, _, info = _run_outpaint(
             model,
@@ -474,6 +503,7 @@ class H3OutpaintRefine:
             init_video=upscaled_latent["samples"],
             denoise=denoise,
             context_frames=context_frames,
+            source_offset_y=source_offset_y,
         )
         logging.info("[H3OutpaintRefine] %s", json.dumps(info))
         return (wide, audio, json.dumps(info))

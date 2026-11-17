@@ -57,6 +57,22 @@ def outpaint_geometry(
     return OutpaintGeometry(canvas, source, band, scale, fov, filter)
 
 
+def vertical_bands(band: int, offset_y: int) -> tuple[int, int]:
+    """Top and bottom bands when the source sits ``offset_y`` px below centre
+    (negative: above). Both stay multiples of the latent stride and at least
+    two latent rows."""
+    if offset_y % LATENT_MULTIPLE:
+        raise ValueError(
+            f"source_offset_y {offset_y} must be a multiple of {LATENT_MULTIPLE}"
+        )
+    top, bottom = band + offset_y, band - offset_y
+    if min(top, bottom) < 2 * LATENT_MULTIPLE:
+        raise ValueError(
+            f"source_offset_y {offset_y} leaves a band of {min(top, bottom)} px, narrower than two latent rows"
+        )
+    return top, bottom
+
+
 def keyframe_region(
     band_tokens: int, source_tokens: int, latent_tokens: int
 ) -> tuple[int, int, int]:

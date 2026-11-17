@@ -11,6 +11,7 @@ from nodes.h3_outpaint_geometry import (
     keyframe_region,
     outpaint_geometry,
     pad_frames,
+    vertical_bands,
     window_stride,
 )
 
@@ -82,6 +83,27 @@ class MaskAndKeyframeTests(unittest.TestCase):
         self.assertEqual((stop - start) % 2, 0)
         # 1280 canvas, 960 source: 10-token bands
         self.assertEqual(keyframe_region(10, 60, 80), (12, 2, 58))
+
+
+class AsymmetricPlacementTests(unittest.TestCase):
+    def test_offset_moves_the_pinned_source_down_without_resizing_it(self):
+        (mask_fn,) = _core_functions("_pinned_span", "_spatial_generation_mask")[1:]
+        g = outpaint_geometry(1152, 768)
+        top, bottom = vertical_bands(g.band, -96)  # source raised: small top band
+        self.assertEqual((top, bottom), (96, 288))
+        self.assertEqual(top + bottom + g.source, g.canvas)
+        mask = mask_fn(72, 72, g.source, g.source, g.band, top, "cpu")[0, 0]
+        rows = (mask == 0).nonzero()[:, 0]
+        self.assertEqual(rows.min().item(), top // 16 + 1)
+        self.assertEqual(rows.max().item(), top // 16 + 48 - 2)
+        self.assertEqual(int((mask == 0).sum()), 46**2)
+
+    def test_offsets_off_the_latent_grid_or_eating_a_band_are_rejected(self):
+        with self.assertRaises(ValueError):
+            vertical_bands(192, 8)
+        with self.assertRaises(ValueError):
+            vertical_bands(192, -176)
+        self.assertEqual(vertical_bands(192, 0), (192, 192))
 
 
 class WindowTests(unittest.TestCase):
