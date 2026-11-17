@@ -29,6 +29,8 @@ from .h3_outpaint_geometry import (
 
 WINDOW_CHOICES = ["56", "73", "90", "107", "124", "141", "158", "175", "192", "global"]
 AUDIO_SAMPLE_RATE = 32000
+REFERENCE_MODES = ["after_window_frame", "references_only"]
+REFERENCE_MULTIPLE = 32
 
 
 def _require_positioned_keyframes():
@@ -95,6 +97,68 @@ def pin_context(video, mask, context):
     return video, mask
 
 
+def reference_size(width, height, canvas_size, multiple=REFERENCE_MULTIPLE):
+    """Reference picture size: scaled down (never up) to the canvas pixel area,
+    keeping its aspect, on the H3 canvas grid (as ref2va's 'match')."""
+    scale = min(1.0, (canvas_size * canvas_size / (width * height)) ** 0.5)
+    return tuple(
+        max(multiple, round(side * scale / multiple) * multiple)
+        for side in (width, height)
+    )
+
+
+def window_pictures(window_frame, references, mode):
+    """Pictures Qwen sees for one window, in <Picture i> order.
+
+    after_window_frame: the window's opening frame stays <Picture 1> (fl2va)
+    and the references follow as <Picture 2...>. references_only: the
+    references are <Picture 1...>; the source still conditions as keyframes.
+    """
+    if mode not in REFERENCE_MODES:
+        raise ValueError(
+            f"reference_mode must be one of {REFERENCE_MODES}, got {mode!r}"
+        )
+    if mode == "references_only" and references:
+        return list(references)
+    return [window_frame, *references]
+
+
+def with_references(conditioning, blocks):
+    """Attach encoded reference blocks (DiT ref tokens) to every conditioning entry."""
+    if not blocks:
+        return conditioning
+    return [[c[0], {**c[1], "minimax_refs": list(blocks)}] for c in conditioning]
+
+
+def _encode_references(video_vae, references, canvas_size):
+    """Resize each reference picture once; return (pictures, ref blocks)."""
+    import comfy.utils
+
+    pictures, blocks = [], []
+    if references is None:
+        return pictures, blocks
+    for image in references:
+        height, width = int(image.shape[0]), int(image.shape[1])
+        tw, th = reference_size(width, height, canvas_size)
+        resized = (
+            comfy.utils.common_upscale(
+                image[None, ..., :3].movedim(-1, 1), tw, th, "lanczos", "disabled"
+            )
+            .movedim(1, -1)
+            .clamp(0, 1)
+        )
+        pictures.append(resized)
+        blocks.append(
+            {
+                "kind": "image",
+                "latent_h": th // 16,
+                "latent_w": tw // 16,
+                "latent": video_vae.encode(resized),
+            }
+        )
+    return pictures, blocks
+
+
 def fill_masked(video, mask, init):
     """Where the noise mask is free (> 0), take ``init``; keep pinned source tokens."""
     if tuple(init.shape) != tuple(video.shape):
@@ -126,12 +190,18 @@ def _run_outpaint(
     denoise=1.0,
     context_frames=None,
     source_offset_y=0,
+    reference_images=None,
+    reference_mode="after_window_frame",
 ):
     """Shared sampler for both stages. Returns (wide frames, video latent, info).
 
     ``context_frames``: the previous segment's last canvas frames (1 + 4k),
     which must equal this segment's first frames; they are encoded and pinned
     so the segment continues the previous one.
+
+    ``reference_images``: ref2va pictures (e.g. a character sheet) shown to
+    Qwen and attached as reference tokens to every window; needs a hybrid
+    fl2va/ref2va model. See ``window_pictures`` for ``reference_mode``.
     """
     import comfy.model_management
     import comfy.nested_tensor
@@ -221,11 +291,20 @@ def _run_outpaint(
             (video_mask, audio_mask)
         )
     # fl2va shows each window's opening source frame to Qwen as <Picture 1>.
+    ref_pictures, ref_blocks = _encode_references(
+        video_vae, reference_images, canvas_size
+    )
     conditionings = []
     for start in _global_window_starts(aligned_count, window, stride):
         frame = frames[start : start + 1].to(torch.float32).div_(255.0)
+        pictures = window_pictures(frame, ref_pictures, reference_mode)
         conditionings.append(
-            clip.encode_from_tokens_scheduled(clip.tokenize(prompt, images=[frame]))
+            with_references(
+                clip.encode_from_tokens_scheduled(
+                    clip.tokenize(prompt, images=pictures)
+                ),
+                ref_blocks,
+            )
         )
     sampled = _sample_sliding_latent(
         model.clone(),
@@ -259,6 +338,8 @@ def _run_outpaint(
         aligned_frames=aligned_count,
         context_frames=0 if context_frames is None else int(context_frames.shape[0]),
         source_offset_y=int(source_offset_y),
+        references=len(ref_blocks),
+        reference_mode=reference_mode if ref_blocks else None,
         band_top=top,
         band_bottom=bottom,
         window_frames=window,
@@ -356,6 +437,22 @@ AUDIO_INPUT = (
     {"tooltip": "Source audio: H3 context and passed through unchanged."},
 )
 
+REFERENCE_INPUTS = {
+    "reference_images": (
+        "IMAGE",
+        {
+            "tooltip": "ref2va pictures (batch), e.g. a character sheet, attached to every window. Needs a hybrid fl2va/ref2va model; cite them in the prompt as <Picture i>.",
+        },
+    ),
+    "reference_mode": (
+        REFERENCE_MODES,
+        {
+            "default": "after_window_frame",
+            "tooltip": "after_window_frame: window frame is <Picture 1>, references <Picture 2...>. references_only: references are <Picture 1...>.",
+        },
+    ),
+}
+
 
 class H3FourSideOutpaint:
     @classmethod
@@ -373,6 +470,7 @@ class H3FourSideOutpaint:
                 ),
                 "context_frames": CONTEXT_INPUT,
                 "source_offset_y": OFFSET_INPUT,
+                **REFERENCE_INPUTS,
             },
         }
 
@@ -403,6 +501,8 @@ class H3FourSideOutpaint:
         latent_prefix="",
         context_frames=None,
         source_offset_y=0,
+        reference_images=None,
+        reference_mode="after_window_frame",
     ):
         wide, video_latent, info = _run_outpaint(
             model,
@@ -423,6 +523,8 @@ class H3FourSideOutpaint:
             prompt,
             context_frames=context_frames,
             source_offset_y=source_offset_y,
+            reference_images=reference_images,
+            reference_mode=reference_mode,
         )
         if latent_prefix:
             info["latent_file"] = _save_latent(video_latent, info, latent_prefix)
@@ -451,6 +553,7 @@ class H3OutpaintRefine:
                 "audio": AUDIO_INPUT,
                 "context_frames": CONTEXT_INPUT,
                 "source_offset_y": OFFSET_INPUT,
+                **REFERENCE_INPUTS,
             },
         }
 
@@ -482,6 +585,8 @@ class H3OutpaintRefine:
         audio=None,
         context_frames=None,
         source_offset_y=0,
+        reference_images=None,
+        reference_mode="after_window_frame",
     ):
         wide, _, info = _run_outpaint(
             model,
@@ -504,6 +609,8 @@ class H3OutpaintRefine:
             denoise=denoise,
             context_frames=context_frames,
             source_offset_y=source_offset_y,
+            reference_images=reference_images,
+            reference_mode=reference_mode,
         )
         logging.info("[H3OutpaintRefine] %s", json.dumps(info))
         return (wide, audio, json.dumps(info))
