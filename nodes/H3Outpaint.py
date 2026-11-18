@@ -12,6 +12,7 @@ full-resolution source in the centre and partially re-noises the bands.
 
 from __future__ import annotations
 
+import contextlib
 import gc
 import inspect
 import json
@@ -25,6 +26,7 @@ from .h3_outpaint_geometry import (
     pad_frames,
     vertical_bands,
     window_stride,
+    without_reencode,
 )
 
 WINDOW_CHOICES = ["56", "73", "90", "107", "124", "141", "158", "175", "192", "global"]
@@ -192,6 +194,7 @@ def _run_outpaint(
     source_offset_y=0,
     reference_images=None,
     reference_mode="after_window_frame",
+    reencode=True,
 ):
     """Shared sampler for both stages. Returns (wide frames, video latent, info).
 
@@ -207,10 +210,10 @@ def _run_outpaint(
     import comfy.nested_tensor
     from comfy_extras.nodes_minimax_h3 import FPS, temporal_shape
 
+    from . import h3_outpaint_core
     from .h3_outpaint_core import (
         _assemble_global_latent,
         _global_window_starts,
-        _sample_sliding_latent,
         _spatial_generation_mask,
     )
 
@@ -306,19 +309,21 @@ def _run_outpaint(
                 ref_blocks,
             )
         )
-    sampled = _sample_sliding_latent(
-        model.clone(),
-        conditionings,
-        latent,
-        window_shapes,
-        window_specs,
-        video_vae,
-        int(seed),
-        int(steps),
-        sampler_name,
-        scheduler,
-        float(denoise),
-    )
+    skip = contextlib.nullcontext() if reencode else without_reencode(h3_outpaint_core)
+    with skip:
+        sampled = h3_outpaint_core._sample_sliding_latent(
+            model.clone(),
+            conditionings,
+            latent,
+            window_shapes,
+            window_specs,
+            video_vae,
+            int(seed),
+            int(steps),
+            sampler_name,
+            scheduler,
+            float(denoise),
+        )
     sampled_video, _ = sampled["samples"].unbind()
     del sampled, latent, spatial_mask, source_audio_latent, conditionings
     comfy.model_management.unload_all_models()
@@ -340,6 +345,7 @@ def _run_outpaint(
         source_offset_y=int(source_offset_y),
         references=len(ref_blocks),
         reference_mode=reference_mode if ref_blocks else None,
+        reencode=bool(reencode),
         band_top=top,
         band_bottom=bottom,
         window_frames=window,
@@ -554,6 +560,13 @@ class H3OutpaintRefine:
                 "context_frames": CONTEXT_INPUT,
                 "source_offset_y": OFFSET_INPUT,
                 **REFERENCE_INPUTS,
+                "reencode_windows": (
+                    "BOOLEAN",
+                    {
+                        "default": True,
+                        "tooltip": "Round-trip each window's generated tokens through the VAE before committing (upstream). Off skips it: faster, may drift.",
+                    },
+                ),
             },
         }
 
@@ -587,6 +600,7 @@ class H3OutpaintRefine:
         source_offset_y=0,
         reference_images=None,
         reference_mode="after_window_frame",
+        reencode_windows=True,
     ):
         wide, _, info = _run_outpaint(
             model,
@@ -611,6 +625,7 @@ class H3OutpaintRefine:
             source_offset_y=source_offset_y,
             reference_images=reference_images,
             reference_mode=reference_mode,
+            reencode=reencode_windows,
         )
         logging.info("[H3OutpaintRefine] %s", json.dumps(info))
         return (wide, audio, json.dumps(info))

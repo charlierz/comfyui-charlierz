@@ -7,6 +7,7 @@ square. Pure Python so it can be tested without ComfyUI.
 from __future__ import annotations
 
 import math
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 
 CANVAS_MULTIPLE = 32  # H3 canvas sides
@@ -119,3 +120,23 @@ def pad_frames(frames, aligned_count: int):
     out[:count] = frames
     out[count:] = frames[-1]
     return out
+
+
+@contextmanager
+def without_reencode(core):
+    """Skip the per-window VAE round trip in ``core._sample_sliding_latent``.
+
+    Upstream re-encodes each window's generated tokens so drift off the
+    encoder manifold doesn't compound into the next window. A refine pass
+    starts from an already decoded-quality latent at partial denoise, so the
+    round trip may be unnecessary there; this lets the caller test that
+    without editing the verbatim core. Restores the original on exit.
+    """
+    original = core._reencode_generated
+    core._reencode_generated = lambda video_vae, sampled_video, window_video_mask: (
+        sampled_video
+    )
+    try:
+        yield
+    finally:
+        core._reencode_generated = original
