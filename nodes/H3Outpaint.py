@@ -460,6 +460,15 @@ REFERENCE_INPUTS = {
 }
 
 
+REENCODE_INPUT = (
+    "BOOLEAN",
+    {
+        "default": True,
+        "tooltip": "Round-trip each window's generated tokens through the VAE before committing (upstream). Off skips it: faster, one lossy round trip fewer, may drift.",
+    },
+)
+
+
 class H3FourSideOutpaint:
     @classmethod
     def INPUT_TYPES(cls):
@@ -477,6 +486,7 @@ class H3FourSideOutpaint:
                 "context_frames": CONTEXT_INPUT,
                 "source_offset_y": OFFSET_INPUT,
                 **REFERENCE_INPUTS,
+                "reencode_windows": REENCODE_INPUT,
             },
         }
 
@@ -509,6 +519,7 @@ class H3FourSideOutpaint:
         source_offset_y=0,
         reference_images=None,
         reference_mode="after_window_frame",
+        reencode_windows=True,
     ):
         wide, video_latent, info = _run_outpaint(
             model,
@@ -531,6 +542,7 @@ class H3FourSideOutpaint:
             source_offset_y=source_offset_y,
             reference_images=reference_images,
             reference_mode=reference_mode,
+            reencode=reencode_windows,
         )
         if latent_prefix:
             info["latent_file"] = _save_latent(video_latent, info, latent_prefix)
@@ -560,13 +572,7 @@ class H3OutpaintRefine:
                 "context_frames": CONTEXT_INPUT,
                 "source_offset_y": OFFSET_INPUT,
                 **REFERENCE_INPUTS,
-                "reencode_windows": (
-                    "BOOLEAN",
-                    {
-                        "default": True,
-                        "tooltip": "Round-trip each window's generated tokens through the VAE before committing (upstream). Off skips it: faster, may drift.",
-                    },
-                ),
+                "reencode_windows": REENCODE_INPUT,
             },
         }
 
