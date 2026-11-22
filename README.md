@@ -146,6 +146,7 @@ Requires both ComfyUI-Impact-Pack (for `DetailerHook` and the consuming detailer
 - `Estimate Text Tokens` returns rough token estimates using character, tag, and word heuristics.
 - `H3 VAE Encoder Overlap` returns a weight-sharing copy of a MiniMax H3 video VAE whose encoder uses a smaller minimum overlap between its internal 256 px tiles (stock 64; 32 encodes ~25% faster). Decoding is unchanged.
 - `Video Preview (in memory)` shows IMAGE frames (optional AUDIO) as a looping video on the node, muted until hovered. The MP4 is encoded on the CPU and kept in RAM (last 8 previews); nothing is written to disk, so previews vanish on server restart.
+- `Split Video Into Tiles` and `Blend Video Tiles` run a video model on a grid of padded tiles (Ultimate SD Upscale layout). The split outputs a list, so the nodes between them run once per tile; an optional paired video (e.g. the half-size source) is cut into the same regions. The blend crossfades only across a narrow band at each seam.
 
 ## Installation
 
