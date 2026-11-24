@@ -39,10 +39,60 @@ class SeparateAVLatent:
         return video_latent, audio_latent
 
 
+class ResizeAVLatentVideo:
+    """Resize only the video stream of an H3 AV latent, e.g. a saved motion context."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "latent": ("LATENT",),
+                "width": (
+                    "INT",
+                    {"default": 1344, "min": 32, "max": 16384, "step": 32},
+                ),
+                "height": (
+                    "INT",
+                    {"default": 768, "min": 32, "max": 16384, "step": 32},
+                ),
+            },
+        }
+
+    RETURN_TYPES = ("LATENT",)
+    FUNCTION = "resize"
+    CATEGORY = "conditioning/minimax"
+    DESCRIPTION = (
+        "Resize a saved HQ H3 context latent to a lower video grid "
+        "while preserving its audio latent unchanged."
+    )
+
+    def resize(self, latent, width, height):
+        if latent is None:
+            return (None,)
+        if width % 32 or height % 32:
+            raise ValueError("Resized width and height must be divisible by 32.")
+        video, audio = _av_parts(latent["samples"])
+        if video.ndim == 4:  # unbatched [C, T, H, W]
+            video = video.unsqueeze(0)
+        if video.ndim != 5:
+            raise ValueError(
+                f"Expected a [B, C, T, H, W] video latent, got {tuple(video.shape)}."
+            )
+        import comfy.utils
+
+        video = comfy.utils.common_upscale(
+            video, width // 16, height // 16, "area", "disabled"
+        )
+        return ({"samples": [video, audio]},)
+
+
 NODE_CLASS_MAPPINGS = {
     "CharlierzSeparateAVLatent": SeparateAVLatent,
+    # Keeps the type name it had in ComfyUI-H3-Motion-Context, so saved workflows still load.
+    "MiniMaxH3MotionContextResizeLatent": ResizeAVLatentVideo,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
     "CharlierzSeparateAVLatent": "Separate AV Latent (List Compatible)",
+    "MiniMaxH3MotionContextResizeLatent": "H3 Motion Context Resize Latent",
 }

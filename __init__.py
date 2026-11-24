@@ -6,6 +6,9 @@ except Exception as e:
     print(f"[comfyui-charlierz] Tag data bootstrap failed: {e}")
 
 from .modules import api
+from .modules.video_formats import register_video_formats
+
+register_video_formats()
 from .nodes.MattingUtils import NODE_CLASS_MAPPINGS as MATTING_NCM
 from .nodes.MattingUtils import NODE_DISPLAY_NAME_MAPPINGS as MATTING_NDNM
 from .nodes.ScaleUtils import NODE_CLASS_MAPPINGS as SCALE_NCM
