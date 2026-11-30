@@ -1,9 +1,12 @@
 import { api } from "/scripts/api.js";
 import { app } from "/scripts/app.js";
 
-// Reloads the active saved workflow from disk into its open tab, so edits made
-// outside the browser show up without closing and reopening the tab.
+// Reloads a saved workflow from disk into its open tab, so edits made outside
+// the browser show up without closing and reopening the tab. Available as a
+// command (Alt+R, File menu) for the active tab and in each tab's right-click
+// menu.
 const COMMAND_ID = "Charlierz.ReloadWorkflowFromDisk";
+const MENU_ITEM_ID = "charlierz-reload-from-disk";
 
 function toast(severity, summary, detail) {
   app.extensionManager.toast.add({ severity, summary, detail, life: 4000 });
@@ -26,8 +29,10 @@ async function confirmDiscard(workflow) {
   return window.confirm(message);
 }
 
-export async function reloadWorkflowFromDisk() {
-  const workflow = app.extensionManager.workflow.activeWorkflow;
+// Loading into a tab that is not active also switches to it.
+export async function reloadWorkflowFromDisk(
+  workflow = app.extensionManager.workflow.activeWorkflow,
+) {
   if (!workflow || workflow.isTemporary) {
     toast("info", "Nothing to reload", "This tab has not been saved to a file.");
     return false;
@@ -62,6 +67,75 @@ export async function reloadWorkflowFromDisk() {
   return true;
 }
 
+// The tab menu has no extension hook, so the item is added to its DOM when it
+// opens. Tabs render in the order of the store's open workflows.
+function workflowForTab(tab) {
+  const tabs = [...document.querySelectorAll('[data-testid="workflow-tab"]')];
+  const workflow =
+    app.extensionManager.workflow.openWorkflows[tabs.indexOf(tab)];
+  const label = tab.querySelector(".workflow-label")?.textContent.trim();
+  return workflow && workflow.filename === label ? workflow : null;
+}
+
+function addTabMenuItem(menu, workflow) {
+  if (menu.querySelector(`#${MENU_ITEM_ID}`)) return;
+  const items = [...menu.querySelectorAll('[role="menuitem"]')];
+  const anchor = items.find((i) => i.getAttribute("aria-label") === "Save As");
+  if (!anchor) return;
+
+  const item = anchor.cloneNode(true);
+  item.id = MENU_ITEM_ID;
+  item.removeAttribute("data-reka-collection-item");
+  item.setAttribute("aria-label", "Reload from Disk");
+  item.querySelector("i").className = "pi pi-refresh size-4 shrink-0";
+  item.querySelector(".truncate").textContent = "Reload from Disk";
+  const disabled = workflow.isTemporary;
+  if (disabled) {
+    item.setAttribute("data-disabled", "");
+    item.setAttribute("aria-disabled", "true");
+  }
+  item.addEventListener("pointerenter", () =>
+    item.setAttribute("data-highlighted", ""),
+  );
+  item.addEventListener("pointerleave", () =>
+    item.removeAttribute("data-highlighted"),
+  );
+  item.addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (disabled) return;
+    menu.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+    reloadWorkflowFromDisk(workflow);
+  });
+  anchor.after(item);
+}
+
+function watchTabMenus() {
+  let target = null;
+  // Any press outside a menu forgets the tab, so other menus are left alone.
+  document.addEventListener(
+    "pointerdown",
+    (event) => {
+      if (!event.target.closest?.('[role="menu"]')) target = null;
+    },
+    true,
+  );
+  document.addEventListener(
+    "contextmenu",
+    (event) => {
+      const tab = event.target.closest?.('[data-testid="workflow-tab"]');
+      target = tab ? workflowForTab(tab) : null;
+    },
+    true,
+  );
+  new MutationObserver(() => {
+    if (!target) return;
+    const menu = document.querySelector('[role="menu"][data-state="open"]');
+    if (menu) addTabMenuItem(menu, target);
+  }).observe(document.body, { childList: true, subtree: true });
+}
+
 app.registerExtension({
   name: "charlierz.ReloadWorkflow",
   commands: [
@@ -69,9 +143,10 @@ app.registerExtension({
       id: COMMAND_ID,
       label: "Reload Workflow from Disk",
       icon: "pi pi-refresh",
-      function: reloadWorkflowFromDisk,
+      function: () => reloadWorkflowFromDisk(),
     },
   ],
   keybindings: [{ combo: { key: "r", alt: true }, commandId: COMMAND_ID }],
-  menuCommands: [{ path: ["Workflow"], commands: [COMMAND_ID] }],
+  menuCommands: [{ path: ["File"], commands: [COMMAND_ID] }],
+  setup: watchTabMenus,
 });

@@ -148,7 +148,7 @@ Requires both ComfyUI-Impact-Pack (for `DetailerHook` and the consuming detailer
 - `Video Preview (in memory)` shows IMAGE frames (optional AUDIO) as a looping video on the node, muted until hovered. The MP4 is encoded on the CPU and kept in RAM (last 8 previews); nothing is written to disk, so previews vanish on server restart.
 - `Split Video Into Tiles` and `Blend Video Tiles` run a video model on a grid of padded tiles (Ultimate SD Upscale layout). The split outputs a list, so the nodes between them run once per tile; an optional paired video (e.g. the half-size source) is cut into the same regions. The blend crossfades only across a narrow band at each seam.
 - `H3 Motion Context Resize Latent` resizes only the video stream of an H3 AV latent (e.g. a saved motion context) to a smaller grid, keeping the audio stream.
-- `Workflow > Reload Workflow from Disk` (Alt+R) reloads the active saved workflow into its tab, for edits made outside the browser. Unsaved changes prompt first.
+- `Reload Workflow from Disk` (Alt+R, `File` menu, or `Reload from Disk` in a tab's right-click menu) reloads a saved workflow into its tab, for edits made outside the browser. Unsaved changes prompt first.
 - Video Helper Suite save format `video/ffv1-bt709-mkv.json`: lossless FFV1 MKV tagged BT.709 limited range, from `video_formats/`.
 
 ## Installation
