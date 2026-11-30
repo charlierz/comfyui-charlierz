@@ -3,8 +3,7 @@ import { app } from "/scripts/app.js";
 
 // Reloads a saved workflow from disk into its open tab, so edits made outside
 // the browser show up without closing and reopening the tab. Available as a
-// command (Alt+R, File menu) for the active tab and in each tab's right-click
-// menu.
+// command (Alt+R) for the active tab and in each tab's right-click menu.
 const COMMAND_ID = "Charlierz.ReloadWorkflowFromDisk";
 const MENU_ITEM_ID = "charlierz-reload-from-disk";
 
@@ -147,6 +146,5 @@ app.registerExtension({
     },
   ],
   keybindings: [{ combo: { key: "r", alt: true }, commandId: COMMAND_ID }],
-  menuCommands: [{ path: ["File"], commands: [COMMAND_ID] }],
   setup: watchTabMenus,
 });
