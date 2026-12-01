@@ -8,6 +8,7 @@ const source = readFileSync(
   "utf8",
 );
 let extension;
+let availableLoras = [];
 vm.runInNewContext(
   source.replace('import { app } from "/scripts/app.js";', ""),
   {
@@ -16,6 +17,12 @@ vm.runInNewContext(
         extension = value;
       },
     },
+    console: { ...console, info() {} },
+    fetch: async () => ({
+      json: async () => ({
+        LoraLoader: { input: { required: { lora_name: [availableLoras] } } },
+      }),
+    }),
   },
 );
 
@@ -55,6 +62,8 @@ class StackNode {
         .map((widget) => widget.value),
     });
   }
+
+  setDirtyCanvas() {}
 
   computeSize() {
     return [360, 100];
@@ -100,4 +109,19 @@ test("reconfiguring an existing stack preserves rows and excludes UI widgets", (
       assert.equal(widget.value, null);
     }
   }
+});
+
+test("Clean & Sort drops missing LoRAs, repoints moved ones, and sorts", async () => {
+  const row = (lora) => ({ on: true, lora, strength: 0.7, strengthTwo: null });
+  const node = new StackNode();
+  node.configure({
+    widgets_values: [row("z.safetensors"), row("gone.safetensors"), row(null), row("old/b.safetensors")],
+  });
+  availableLoras = ["a.safetensors", "new/b.safetensors", "z.safetensors"];
+
+  const button = node.widgets.find((widget) => widget.name === "charlierz_lora_resort");
+  button.mouse({ type: "pointerdown" }, [0, 0], node);
+  await new Promise((resolve) => setTimeout(resolve));
+
+  assert.deepEqual(savedRows(node), [row("new/b.safetensors"), row("z.safetensors")]);
 });

@@ -98,9 +98,7 @@ function addStaticWidgets(node) {
       node.setDirtyCanvas(true, true);
     });
   });
-  const resortButton = makeButtonWidget("charlierz_lora_resort", "🔤 Sort", () => {
-    resortLoras(node);
-  });
+  const resortButton = makeButtonWidget("charlierz_lora_resort", "🧹 Clean & Sort", () => cleanAndSortLoras(node));
   node.addCustomWidget(topSpacer);
   node.addCustomWidget(makeHeaderWidget());
   node.addCustomWidget(addSpacer);
@@ -137,6 +135,48 @@ function orderWidgets(node) {
     ...(addSpacer ? [addSpacer] : []),
     ...[add, addFolder, resort].filter(Boolean),
   ];
+}
+
+// Drops empty rows and rows whose LoRA no longer exists. A LoRA moved to another
+// folder is repointed to its new path, matching the backend's basename fallback.
+async function cleanAndSortLoras(node) {
+  let available;
+  try {
+    available = await getFallbackLoras();
+  } catch (error) {
+    console.warn("[comfyui-charlierz] Could not list LoRAs, sorting without cleaning", error);
+  }
+  if (available?.length) {
+    const exact = new Set(available);
+    const removed = [];
+    let moved = 0;
+    for (const widget of getLoraWidgets(node)) {
+      const lora = widget.value?.lora;
+      if (lora && exact.has(lora)) continue;
+      const basename = String(lora || "").split("/").pop();
+      const match = lora && available.find((candidate) => candidate.split("/").pop() === basename);
+      if (match) {
+        widget.value.lora = match;
+        moved++;
+      } else {
+        node.widgets.splice(node.widgets.indexOf(widget), 1);
+        if (lora) removed.push(lora);
+      }
+    }
+    reportCleanup(removed, moved);
+  }
+  resortLoras(node);
+  resizeToFit(node);
+}
+
+function reportCleanup(removed, moved) {
+  if (!removed.length && !moved) return;
+  const parts = [];
+  if (removed.length) parts.push(`Removed ${removed.length} missing: ${removed.join(", ")}`);
+  if (moved) parts.push(`Repointed ${moved} moved LoRA${moved === 1 ? "" : "s"}`);
+  const detail = parts.join(". ");
+  console.info(`[comfyui-charlierz] ${detail}`);
+  app.extensionManager?.toast?.add?.({ severity: "info", summary: "Power Lora Stack", detail, life: 5000 });
 }
 
 function resortLoras(node) {
