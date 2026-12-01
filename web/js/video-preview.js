@@ -9,6 +9,14 @@ function fitHeight(node) {
   app.graph.setDirtyCanvas(true, true);
 }
 
+// Hide the widget, not just the <video>: a visible DOM widget with no height gets a
+// negative CSS height, falls back to h-full (100vh on a fixed element) and blocks the canvas.
+function setVideoVisible(node, widget, video, visible) {
+  video.hidden = !visible;
+  widget.hidden = !visible;
+  fitHeight(node);
+}
+
 app.registerExtension({
   name: "charlierz.videoPreview",
   beforeRegisterNodeDef(nodeType, nodeData) {
@@ -23,18 +31,18 @@ app.registerExtension({
       video.style.width = "100%";
       video.hidden = true;
       const widget = this.addDOMWidget("video", "charlierz_video", video, { serialize: false, hideOnZoom: false });
+      widget.hidden = true;
       widget.computeSize = function (width) {
-        if (video.hidden || !this.aspectRatio) return [width, -4];
-        return [width, Math.max((node.size[0] - 20) / this.aspectRatio, 0) + 10];
+        const ar = this.aspectRatio || 16 / 9;
+        return [width, Math.max((node.size[0] - 20) / ar, 0) + 20];
       };
       video.addEventListener("loadedmetadata", () => {
         widget.aspectRatio = video.videoWidth / video.videoHeight;
-        video.hidden = false;
-        fitHeight(node);
+        setVideoVisible(node, widget, video, true);
       });
       video.addEventListener("error", () => {
-        video.hidden = true; // e.g. the server restarted and the preview is gone from RAM
-        fitHeight(node);
+        // e.g. the server restarted and the preview is gone from RAM
+        setVideoVisible(node, widget, video, false);
       });
       video.onmouseenter = () => { video.muted = false; };
       video.onmouseleave = () => { video.muted = true; };
