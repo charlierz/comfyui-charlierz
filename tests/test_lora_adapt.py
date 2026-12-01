@@ -4,7 +4,7 @@ import unittest
 
 import torch
 
-from modules.lora_adapt import adapt_lora, classify
+from modules.lora_adapt import adapt_lora, adapt_tag, classify
 
 
 def lora_module(
@@ -108,6 +108,10 @@ class LoraAdaptTests(unittest.TestCase):
         out, _ = adapt_lora(sd, mode="rank", max_rank=4)
 
         self.assertEqual(out.keys(), sd.keys())
+
+    def test_tag_follows_tenstrip_file_naming(self):
+        self.assertEqual(adapt_tag("mlp", "energy", 8, 4, 0.995), "mlp_e995_r8")
+        self.assertEqual(adapt_tag("all", "off", 8, 4, 0.995), "all")
 
     def test_non_lora_pair_modules_pass_through(self):
         lokr = {MLP + ".lokr_w1": torch.ones(2, 2), MLP + ".lokr_w2": torch.ones(3, 3)}

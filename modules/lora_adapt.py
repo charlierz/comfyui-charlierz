@@ -23,6 +23,12 @@ CATEGORY_PATTERNS = {
     "patch": ("patch.proj",),
 }
 CATEGORIES = (*CATEGORY_PATTERNS, "other")
+LAYER_CHOICES = {
+    "mlp": ("mlp",),
+    "mlp+attn": ("mlp", "attn"),
+    "attn": ("attn",),
+    "all": None,
+}
 
 # (down suffix, up suffix) pairs, longest first so ".lora_A.default.weight" wins over ".lora_A".
 _PAIR_SUFFIXES = (
@@ -62,6 +68,17 @@ class AdaptReport:
             f"rank {min(new)}-{max(new)} (avg {sum(new) / len(new):.1f}), "
             f"energy retained avg {energy:.1%}"
         )
+
+
+def adapt_tag(layers, mode, max_rank, rank_floor, energy_threshold) -> str:
+    """Short label in TenStrip's file naming, e.g. `mlp_e995_r8`."""
+    if mode == "energy":
+        size = f"e{energy_threshold * 1000:g}_r{max_rank}"
+    elif mode == "rank":
+        size = f"r{max_rank}"
+    else:
+        size = ""
+    return "_".join(p for p in (layers.replace("+", ""), size) if p)
 
 
 def _module_prefix(key: str) -> str:

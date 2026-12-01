@@ -6,42 +6,67 @@ import comfy.sd
 import comfy.utils
 import folder_paths
 
-from ..modules.lora_adapt import adapt_lora
+from ..modules.lora_adapt import LAYER_CHOICES, adapt_lora
 
-LAYER_CHOICES = {
-    "mlp": ("mlp",),
-    "mlp+attn": ("mlp", "attn"),
-    "attn": ("attn",),
-    "all": None,
+ADAPT_INPUTS = {
+    "layers": (
+        list(LAYER_CHOICES),
+        {
+            "default": "mlp",
+            "tooltip": "Layer categories to keep; the rest are dropped.",
+        },
+    ),
+    "mode": (
+        ["energy", "rank", "off"],
+        {
+            "default": "energy",
+            "tooltip": "energy: per-module rank keeping energy_threshold of the singular-value energy, within [rank_floor, max_rank]. rank: hard cap at max_rank. off: layer filter only.",
+        },
+    ),
+    "max_rank": ("INT", {"default": 8, "min": 1, "max": 1024}),
+    "rank_floor": ("INT", {"default": 4, "min": 1, "max": 1024}),
+    "energy_threshold": (
+        "FLOAT",
+        {"default": 0.995, "min": 0.5, "max": 1.0, "step": 0.001},
+    ),
 }
+DESCRIPTION = (
+    "Keeps only some layer categories of a LoRA and re-ranks it by SVD at load time, "
+    "like TenStrip's MLP energy patches for H3 merges (mlp, energy 0.995, rank 4-8)."
+)
 
 _cache: OrderedDict = OrderedDict()  # adapted LoRAs are small (tens of MB at rank 8)
 _CACHE_SIZE = 16
 
 
-def _adapted(lora_name, layers, mode, max_rank, rank_floor, energy_threshold):
+def adapted_lora(lora_name, settings):
+    """Adapted state dict for `lora_name`; `settings` holds the ADAPT_INPUTS values."""
     path = folder_paths.get_full_path_or_raise("loras", lora_name)
-    key = (
-        path,
-        os.path.getmtime(path),
-        layers,
-        mode,
-        max_rank,
-        rank_floor,
-        energy_threshold,
-    )
+    key = (path, os.path.getmtime(path), *(settings[k] for k in ADAPT_INPUTS))
     if key in _cache:
         _cache.move_to_end(key)
         return _cache[key]
     sd = comfy.utils.load_torch_file(path, safe_load=True)
     lora, report = adapt_lora(
-        sd, LAYER_CHOICES[layers], mode, max_rank, rank_floor, energy_threshold
+        sd,
+        LAYER_CHOICES[settings["layers"]],
+        settings["mode"],
+        settings["max_rank"],
+        settings["rank_floor"],
+        settings["energy_threshold"],
     )
     logging.info(f"[comfyui-charlierz] Adapted {lora_name}: {report.summary()}")
     _cache[key] = lora
     while len(_cache) > _CACHE_SIZE:
         _cache.popitem(last=False)
     return lora
+
+
+def load_adapted(model, clip, lora_name, strength_model, strength_clip, settings):
+    lora = adapted_lora(lora_name, settings)
+    return comfy.sd.load_lora_for_models(
+        model, clip, lora, strength_model, strength_clip
+    )
 
 
 class LoraLoaderAdapted:
@@ -55,54 +80,60 @@ class LoraLoaderAdapted:
                     "FLOAT",
                     {"default": 1.0, "min": -10.0, "max": 10.0, "step": 0.01},
                 ),
-                "layers": (
-                    list(LAYER_CHOICES),
-                    {
-                        "default": "mlp",
-                        "tooltip": "Layer categories to keep; the rest are dropped.",
-                    },
-                ),
-                "mode": (
-                    ["energy", "rank", "off"],
-                    {
-                        "default": "energy",
-                        "tooltip": "energy: per-module rank keeping energy_threshold of the singular-value energy, within [rank_floor, max_rank]. rank: hard cap at max_rank. off: layer filter only.",
-                    },
-                ),
-                "max_rank": ("INT", {"default": 8, "min": 1, "max": 1024}),
-                "rank_floor": ("INT", {"default": 4, "min": 1, "max": 1024}),
-                "energy_threshold": (
-                    "FLOAT",
-                    {"default": 0.995, "min": 0.5, "max": 1.0, "step": 0.001},
-                ),
+                **ADAPT_INPUTS,
             }
         }
 
     RETURN_TYPES = ("MODEL",)
     FUNCTION = "load"
     CATEGORY = "charlierz/loaders"
-    DESCRIPTION = (
-        "Loads a LoRA after keeping only some layer categories and re-ranking it by SVD, "
-        "like TenStrip's MLP energy patches for H3 merges (mlp, energy 0.995, rank 4-8)."
-    )
+    DESCRIPTION = DESCRIPTION
 
-    def load(
-        self,
-        model,
-        lora_name,
-        strength,
-        layers,
-        mode,
-        max_rank,
-        rank_floor,
-        energy_threshold,
-    ):
+    def load(self, model, lora_name, strength, **settings):
         if strength == 0:
             return (model,)
-        lora = _adapted(lora_name, layers, mode, max_rank, rank_floor, energy_threshold)
-        model, _ = comfy.sd.load_lora_for_models(model, None, lora, strength, 0)
+        model, _ = load_adapted(model, None, lora_name, strength, 0, settings)
         return (model,)
 
 
-NODE_CLASS_MAPPINGS = {"CharlierzLoraLoaderAdapted": LoraLoaderAdapted}
-NODE_DISPLAY_NAME_MAPPINGS = {"CharlierzLoraLoaderAdapted": "Lora Loader (adapted)"}
+class AdaptLoraStack:
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {"lora_stack": ("LORA_STACK",), **ADAPT_INPUTS}}
+
+    RETURN_TYPES = ("LORA_STACK",)
+    RETURN_NAMES = ("lora_stack",)
+    FUNCTION = "adapt"
+    CATEGORY = "charlierz/loaders"
+    DESCRIPTION = (
+        DESCRIPTION
+        + " Marks every entry of the incoming stack; Apply Lora Stack loads marked entries adapted."
+    )
+
+    def adapt(self, lora_stack, **settings):
+        return (adapt_stack(lora_stack, settings),)
+
+
+def adapt_stack(lora_stack, settings):
+    """Copy of a LORA_STACK with `settings` attached to every entry.
+
+    Tuples become (name, model_strength, clip_strength, settings); dicts get an "adapt" key.
+    """
+    out = []
+    for entry in lora_stack or []:
+        if isinstance(entry, dict):
+            entry = {**entry, "adapt": dict(settings)}
+        elif isinstance(entry, (list, tuple)) and len(entry) >= 3:
+            entry = (*entry[:3], dict(settings))
+        out.append(entry)
+    return out or None
+
+
+NODE_CLASS_MAPPINGS = {
+    "CharlierzLoraLoaderAdapted": LoraLoaderAdapted,
+    "CharlierzAdaptLoraStack": AdaptLoraStack,
+}
+NODE_DISPLAY_NAME_MAPPINGS = {
+    "CharlierzLoraLoaderAdapted": "Lora Loader (adapted)",
+    "CharlierzAdaptLoraStack": "Adapt Lora Stack",
+}

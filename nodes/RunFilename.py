@@ -7,6 +7,11 @@ import re
 from pathlib import PurePosixPath
 from typing import Any
 
+try:
+    from ..modules.lora_adapt import adapt_tag
+except ImportError:
+    from modules.lora_adapt import adapt_tag
+
 MODEL_INPUTS = ("unet_name", "ckpt_name")
 DROPPED_TOKENS = {"minimax", "h3", "mmh3"}
 PART_LIMIT = 48
@@ -41,6 +46,7 @@ def run_filename(prompt: dict[str, Any], folder: str = "") -> str:
     """Return `folder/model__lora-strength+lora-strength` for an API prompt."""
     models: list[str] = []
     loras: list[str] = []
+    tags = _adapt_tags(prompt)
     for node_id in sorted(prompt, key=_node_order):
         node = prompt[node_id]
         inputs = node.get("inputs", {})
@@ -48,8 +54,9 @@ def run_filename(prompt: dict[str, Any], folder: str = "") -> str:
             name = _literal(prompt, inputs.get(key))
             if isinstance(name, str) and name and name != "None":
                 _append_unique(models, short_name(name))
+        tag = f"-{tags[node_id]}" if node_id in tags else ""
         for name, strength in _node_loras(prompt, node.get("class_type", ""), inputs):
-            _append_unique(loras, f"{short_name(name)}-{strength:g}")
+            _append_unique(loras, f"{short_name(name)}-{strength:g}{tag}")
 
     parts = [*models, "+".join(loras)] if loras else models
     label = "__".join(part for part in parts if part) or "run"
@@ -87,6 +94,38 @@ def _node_loras(prompt: dict[str, Any], class_type: str, inputs: dict[str, Any])
     strength = _float(_literal(prompt, raw)) if raw is not None else None
     if isinstance(name, str) and name and name != "None" and strength:
         yield name, strength
+
+
+def _adapt_tags(prompt: dict[str, Any]) -> dict[str, str]:
+    """Adapt label per node whose LoRAs load adapted: adapted loaders and stacks feeding Adapt Lora Stack."""
+    tags: dict[str, str] = {}
+    for node_id, node in prompt.items():
+        class_type = node.get("class_type")
+        if class_type not in ("CharlierzAdaptLoraStack", "CharlierzLoraLoaderAdapted"):
+            continue
+        inputs = node.get("inputs", {})
+        settings = {
+            k: _literal(prompt, inputs.get(k))
+            for k in ("layers", "mode", "max_rank", "rank_floor", "energy_threshold")
+        }
+        try:
+            tag = adapt_tag(**settings)
+        except (AttributeError, TypeError):
+            tag = "adapted"
+        if class_type == "CharlierzLoraLoaderAdapted":
+            tags[node_id] = tag
+            continue
+        pending = [inputs.get("lora_stack")]
+        while pending:
+            link = pending.pop()
+            if not (isinstance(link, list) and len(link) == 2):
+                continue
+            source_id = str(link[0])
+            source = prompt.get(source_id, {})
+            if source.get("class_type") == "CharlierzPowerLoraStack":
+                tags[source_id] = tag
+            pending.extend(source.get("inputs", {}).values())
+    return tags
 
 
 def _literal(prompt: dict[str, Any], value: Any) -> Any:

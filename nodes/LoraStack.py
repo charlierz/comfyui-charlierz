@@ -1,6 +1,8 @@
 import folder_paths
 from nodes import LoraLoader
 
+from .LoraAdapt import load_adapted
+
 
 class AnyType(str):
     def __ne__(self, value):
@@ -102,7 +104,7 @@ class ApplyLoraStack:
             if parsed is None:
                 continue
 
-            lora_name, model_strength, clip_strength = parsed
+            lora_name, model_strength, clip_strength, adapt = parsed
             if model_strength == 0 and clip_strength == 0:
                 continue
 
@@ -111,13 +113,15 @@ class ApplyLoraStack:
                 print(f"[comfyui-charlierz] LoRA not found: {lora_name}")
                 continue
 
-            model, clip = LoraLoader().load_lora(
-                model,
-                clip,
-                resolved_lora,
-                model_strength,
-                clip_strength if clip is not None else 0,
-            )
+            clip_strength = clip_strength if clip is not None else 0
+            if adapt:
+                model, clip = load_adapted(
+                    model, clip, resolved_lora, model_strength, clip_strength, adapt
+                )
+            else:
+                model, clip = LoraLoader().load_lora(
+                    model, clip, resolved_lora, model_strength, clip_strength
+                )
 
         return (model, clip)
 
@@ -136,19 +140,28 @@ def _is_valid_stack_entry(entry):
 
 
 def _parse_stack_entry(entry):
+    adapt = None
     if isinstance(entry, dict):
         lora_name = entry.get("lora_name") or entry.get("lora")
         model_strength = entry.get("model_strength", entry.get("strength", 1.0))
         clip_strength = entry.get("clip_strength", entry.get("strengthTwo", model_strength))
+        adapt = entry.get("adapt")
     elif isinstance(entry, (list, tuple)) and len(entry) >= 3:
         lora_name, model_strength, clip_strength = entry[:3]
+        if len(entry) >= 4 and isinstance(entry[3], dict):
+            adapt = entry[3]
     else:
         return None
 
     if not lora_name or lora_name == "None":
         return None
 
-    return (str(lora_name), float(model_strength or 0.0), float(clip_strength or 0.0))
+    return (
+        str(lora_name),
+        float(model_strength or 0.0),
+        float(clip_strength or 0.0),
+        adapt,
+    )
 
 
 def _resolve_lora_name(lora_name):

@@ -101,6 +101,46 @@ class RunFilenameTests(unittest.TestCase):
         }
         self.assertEqual(run_filename(prompt), "speed-0.5")
 
+    def test_tags_only_loras_from_stacks_feeding_adapt_lora_stack(self):
+        prompt = h3_prompt()
+        prompt["700"] = {
+            "class_type": "CharlierzPowerLoraStack",
+            "inputs": {"lora_1": {"on": True, "lora": "h3/Bounce.safetensors", "strength": 1}},
+        }
+        prompt["701"] = {
+            "class_type": "CharlierzAdaptLoraStack",
+            "inputs": {
+                "lora_stack": ["700", 0],
+                "layers": "mlp",
+                "mode": "energy",
+                "max_rank": 8,
+                "rank_floor": 4,
+                "energy_threshold": 0.995,
+            },
+        }
+        prompt["605"]["inputs"]["optional_lora_stack"] = ["701", 0]
+
+        name = run_filename(prompt)
+
+        self.assertRegex(name, r"comf~[0-9a-f]{4}-1\+Motion-0\.7\+Bounce-1-mlp_e995_r8$")
+
+    def test_tags_adapted_loader_by_its_settings(self):
+        prompt = {
+            "1": {
+                "class_type": "CharlierzLoraLoaderAdapted",
+                "inputs": {
+                    "lora_name": "Bounce.safetensors",
+                    "strength": 0.8,
+                    "layers": "mlp+attn",
+                    "mode": "rank",
+                    "max_rank": 16,
+                    "rank_floor": 4,
+                    "energy_threshold": 0.995,
+                },
+            }
+        }
+        self.assertEqual(run_filename(prompt), "Bounce-0.8-mlpattn_r16")
+
     def test_caps_total_length_for_long_lora_lists(self):
         prompt = {
             "1": {
