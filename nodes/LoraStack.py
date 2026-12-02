@@ -1,7 +1,7 @@
 import folder_paths
 from nodes import LoraLoader
 
-from .LoraAdapt import load_adapted
+from .LoraAdapt import DEFAULT_ADAPT, load_adapted
 
 
 class AnyType(str):
@@ -37,6 +37,12 @@ class PowerLoraStack:
                 any_type,
                 {
                     "optional_lora_stack": ("LORA_STACK",),
+                    "adapt_settings": (
+                        "LORA_ADAPT",
+                        {
+                            "tooltip": "Settings for rows marked adapt; defaults to MLP only, energy 0.995, rank 4-8."
+                        },
+                    ),
                 },
             ),
         }
@@ -46,7 +52,7 @@ class PowerLoraStack:
     FUNCTION = "stack"
     CATEGORY = "charlierz/loaders"
 
-    def stack(self, optional_lora_stack=None, **kwargs):
+    def stack(self, optional_lora_stack=None, adapt_settings=None, **kwargs):
         loras = []
 
         if optional_lora_stack:
@@ -71,7 +77,11 @@ class PowerLoraStack:
             if model_strength == 0 and clip_strength == 0:
                 continue
 
-            loras.append((lora_name, model_strength, clip_strength))
+            if value.get("adapt"):
+                settings = dict(adapt_settings or DEFAULT_ADAPT)
+                loras.append((lora_name, model_strength, clip_strength, settings))
+            else:
+                loras.append((lora_name, model_strength, clip_strength))
 
         return (loras or None,)
 

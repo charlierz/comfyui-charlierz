@@ -9,6 +9,7 @@ const source = readFileSync(
 );
 let extension;
 let availableLoras = [];
+let lastMenuItems = null;
 vm.runInNewContext(
   source.replace('import { app } from "/scripts/app.js";', ""),
   {
@@ -18,6 +19,13 @@ vm.runInNewContext(
       },
     },
     console: { ...console, info() {} },
+    LiteGraph: {
+      ContextMenu: class {
+        constructor(items) {
+          lastMenuItems = items;
+        }
+      },
+    },
     fetch: async () => ({
       json: async () => ({
         LoraLoader: { input: { required: { lora_name: [availableLoras] } } },
@@ -124,4 +132,27 @@ test("Clean & Sort drops missing LoRAs, repoints moved ones, and sorts", async (
   await new Promise((resolve) => setTimeout(resolve));
 
   assert.deepEqual(savedRows(node), [row("new/b.safetensors"), row("z.safetensors")]);
+});
+
+test("rows marked adapt keep the flag through save and load; unmarked rows stay unchanged", () => {
+  const node = new StackNode();
+  node.configure({ widgets_values: structuredClone(rows) });
+  const row = node.widgets.find((widget) => widget.name === "lora_2");
+
+  row.mouse({ type: "contextmenu" }, [0, 0], node);
+  lastMenuItems.find((item) => item?.content?.includes("Adapt on load")).callback();
+
+  const saved = savedRows(node);
+  assert.deepEqual(saved[1], { ...rows[1], adapt: true });
+  assert.deepEqual(saved.filter((_, index) => index !== 1), rows.filter((_, index) => index !== 1));
+
+  const reloaded = new StackNode();
+  reloaded.configure(node.serialize());
+  assert.deepEqual(savedRows(reloaded), saved);
+
+  row.mouse({ type: "contextmenu" }, [0, 0], node);
+  const item = lastMenuItems.find((entry) => entry?.content?.includes("Adapt on load"));
+  assert.ok(item.content.startsWith("✔"));
+  item.callback();
+  assert.deepEqual(savedRows(node), rows);
 });

@@ -124,6 +124,30 @@ class RunFilenameTests(unittest.TestCase):
 
         self.assertRegex(name, r"comf~[0-9a-f]{4}-1\+Motion-0\.7\+Bounce-1-mlp_e995_r8$")
 
+    def test_tags_rows_marked_adapt_with_default_or_connected_settings(self):
+        prompt = h3_prompt()
+        prompt["605"]["inputs"]["lora_2"] = {
+            "on": True,
+            "lora": "h3/Bounce.safetensors",
+            "strength": 1,
+            "adapt": True,
+        }
+
+        self.assertTrue(run_filename(prompt).endswith("+Motion-0.7+Bounce-1-mlp_e995_r8"))
+
+        prompt["605"]["inputs"]["adapt_settings"] = ["710", 0]
+        prompt["710"] = {
+            "class_type": "CharlierzLoraAdaptSettings",
+            "inputs": {
+                "layers": "mlp+attn",
+                "mode": "energy",
+                "max_rank": 16,
+                "rank_floor": 4,
+                "energy_threshold": 0.99,
+            },
+        }
+        self.assertTrue(run_filename(prompt).endswith("+Motion-0.7+Bounce-1-mlpattn_e990_r16"))
+
     def test_tags_adapted_loader_by_its_settings(self):
         prompt = {
             "1": {

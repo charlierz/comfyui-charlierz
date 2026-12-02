@@ -400,6 +400,10 @@ function makeLoraWidget(name, initialValue) {
         rightX = modelDown[0] - innerMargin;
       }
 
+      const adaptW = drawAdaptPart(ctx, { rightX, posY: y, height, value: value.adapt === true });
+      this._areas.adapt = [rightX - adaptW, y, adaptW, height];
+      rightX -= adaptW + innerMargin * 2;
+
       const loraW = Math.max(30, rightX - posX - innerMargin);
       this._areas.lora = [posX, y, loraW, height];
       ctx.fillText(fitString(ctx, value.lora || "<choose lora>", loraW), posX, midY);
@@ -434,6 +438,8 @@ function makeLoraWidget(name, initialValue) {
       }
       if (inArea(pos, areas.toggle)) {
         this.value.on = !this.value.on;
+      } else if (inArea(pos, areas.adapt)) {
+        toggleAdapt(this);
       } else if (inArea(pos, areas.lora)) {
         chooseLora(event, (lora) => {
           this.value.lora = lora;
@@ -475,12 +481,22 @@ function makeLoraWidget(name, initialValue) {
 
 function normalizeValue(value) {
   if (!value || typeof value !== "object") return { on: true, lora: null, strength: 1, strengthTwo: null };
-  return {
+  const normalized = {
     on: value.on !== false,
     lora: value.lora ?? null,
     strength: Number(value.strength ?? 1),
     strengthTwo: value.strengthTwo == null ? null : Number(value.strengthTwo),
   };
+  // Stored only when set, so rows saved before the adapt option serialize unchanged.
+  if (value.adapt === true) normalized.adapt = true;
+  return normalized;
+}
+
+// Adapt: the backend keeps only some layers of this LoRA and re-ranks it by SVD at load time,
+// with the settings from the stack's adapt_settings input (defaults: MLP only, rank 4-8).
+function toggleAdapt(widget) {
+  if (widget.value.adapt) delete widget.value.adapt;
+  else widget.value.adapt = true;
 }
 
 function getLoraWidgetAtCanvasY(node, canvasY) {
@@ -508,6 +524,13 @@ function getRowMenuItems(node, widget) {
   const index = widgets.indexOf(widget);
   return [
     { content: "ℹ️ Show Info", disabled: !widget.value?.lora, callback: () => showLoraInfo(widget.value.lora) },
+    {
+      content: `${widget.value?.adapt ? "✔ " : ""}Adapt on load (layer filter + low rank)`,
+      callback: () => {
+        toggleAdapt(widget);
+        node.setDirtyCanvas(true, true);
+      },
+    },
     null,
     { content: "Move to top", disabled: index <= 0, callback: () => moveWidgetTo(node, widget, 0) },
     { content: "Move up", disabled: index <= 0, callback: () => moveWidget(node, widget, -1) },
@@ -680,6 +703,32 @@ function drawNumberWidgetPart(ctx, options) {
 }
 
 drawNumberWidgetPart.WIDTH_TOTAL = 56;
+
+// Pill ending at rightX: filled when the row is adapted, outlined and faint when not.
+function drawAdaptPart(ctx, options) {
+  const { rightX, posY, height, value } = options;
+  const label = "adapt";
+  const width = Math.ceil(ctx.measureText(label).width) + 12;
+  const x = rightX - width;
+  ctx.save();
+  const rowAlpha = ctx.globalAlpha;
+  ctx.beginPath();
+  roundRect(ctx, x, posY + 3, width, height - 6, (height - 6) / 2);
+  if (value) {
+    ctx.fillStyle = "#89B";
+    ctx.fill();
+  } else {
+    ctx.globalAlpha = rowAlpha * 0.35;
+    ctx.strokeStyle = LiteGraph.WIDGET_TEXT_COLOR;
+    ctx.stroke();
+  }
+  ctx.fillStyle = value ? "#222" : LiteGraph.WIDGET_TEXT_COLOR;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(label, x + width / 2, posY + height / 2);
+  ctx.restore();
+  return width;
+}
 
 function roundRect(ctx, x, y, width, height, radius) {
   if (ctx.roundRect) {

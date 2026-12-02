@@ -6,28 +6,36 @@ import comfy.sd
 import comfy.utils
 import folder_paths
 
-from ..modules.lora_adapt import LAYER_CHOICES, adapt_lora
+from ..modules.lora_adapt import DEFAULT_ADAPT, LAYER_CHOICES, adapt_lora
 
 ADAPT_INPUTS = {
     "layers": (
         list(LAYER_CHOICES),
         {
-            "default": "mlp",
+            "default": DEFAULT_ADAPT["layers"],
             "tooltip": "Layer categories to keep; the rest are dropped.",
         },
     ),
     "mode": (
         ["energy", "rank", "off"],
         {
-            "default": "energy",
+            "default": DEFAULT_ADAPT["mode"],
             "tooltip": "energy: per-module rank keeping energy_threshold of the singular-value energy, within [rank_floor, max_rank]. rank: hard cap at max_rank. off: layer filter only.",
         },
     ),
-    "max_rank": ("INT", {"default": 8, "min": 1, "max": 1024}),
-    "rank_floor": ("INT", {"default": 4, "min": 1, "max": 1024}),
+    "max_rank": ("INT", {"default": DEFAULT_ADAPT["max_rank"], "min": 1, "max": 1024}),
+    "rank_floor": (
+        "INT",
+        {"default": DEFAULT_ADAPT["rank_floor"], "min": 1, "max": 1024},
+    ),
     "energy_threshold": (
         "FLOAT",
-        {"default": 0.995, "min": 0.5, "max": 1.0, "step": 0.001},
+        {
+            "default": DEFAULT_ADAPT["energy_threshold"],
+            "min": 0.5,
+            "max": 1.0,
+            "step": 0.001,
+        },
     ),
 }
 DESCRIPTION = (
@@ -114,6 +122,21 @@ class AdaptLoraStack:
         return (adapt_stack(lora_stack, settings),)
 
 
+class LoraAdaptSettings:
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": dict(ADAPT_INPUTS)}
+
+    RETURN_TYPES = ("LORA_ADAPT",)
+    RETURN_NAMES = ("adapt_settings",)
+    FUNCTION = "settings"
+    CATEGORY = "charlierz/loaders"
+    DESCRIPTION = "Adapt settings for the rows marked adapt in a Power Lora Stack."
+
+    def settings(self, **settings):
+        return (settings,)
+
+
 def adapt_stack(lora_stack, settings):
     """Copy of a LORA_STACK with `settings` attached to every entry.
 
@@ -132,8 +155,10 @@ def adapt_stack(lora_stack, settings):
 NODE_CLASS_MAPPINGS = {
     "CharlierzLoraLoaderAdapted": LoraLoaderAdapted,
     "CharlierzAdaptLoraStack": AdaptLoraStack,
+    "CharlierzLoraAdaptSettings": LoraAdaptSettings,
 }
 NODE_DISPLAY_NAME_MAPPINGS = {
+    "CharlierzLoraAdaptSettings": "Lora Adapt Settings",
     "CharlierzLoraLoaderAdapted": "Lora Loader (adapted)",
     "CharlierzAdaptLoraStack": "Adapt Lora Stack",
 }

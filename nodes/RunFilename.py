@@ -8,9 +8,9 @@ from pathlib import PurePosixPath
 from typing import Any
 
 try:
-    from ..modules.lora_adapt import adapt_tag
+    from ..modules.lora_adapt import DEFAULT_ADAPT, adapt_tag
 except ImportError:
-    from modules.lora_adapt import adapt_tag
+    from modules.lora_adapt import DEFAULT_ADAPT, adapt_tag
 
 MODEL_INPUTS = ("unet_name", "ckpt_name")
 DROPPED_TOKENS = {"minimax", "h3", "mmh3"}
@@ -54,9 +54,12 @@ def run_filename(prompt: dict[str, Any], folder: str = "") -> str:
             name = _literal(prompt, inputs.get(key))
             if isinstance(name, str) and name and name != "None":
                 _append_unique(models, short_name(name))
-        tag = f"-{tags[node_id]}" if node_id in tags else ""
-        for name, strength in _node_loras(prompt, node.get("class_type", ""), inputs):
-            _append_unique(loras, f"{short_name(name)}-{strength:g}{tag}")
+        class_type = node.get("class_type", "")
+        for name, strength, row_adapt in _node_loras(prompt, class_type, inputs):
+            # Adapt Lora Stack downstream overrides the stack's own per-row settings.
+            tag = tags.get(node_id) or (_row_tag(prompt, inputs) if row_adapt else None)
+            suffix = f"-{tag}" if tag else ""
+            _append_unique(loras, f"{short_name(name)}-{strength:g}{suffix}")
 
     parts = [*models, "+".join(loras)] if loras else models
     label = "__".join(part for part in parts if part) or "run"
@@ -87,13 +90,29 @@ def _node_loras(prompt: dict[str, Any], class_type: str, inputs: dict[str, Any])
             name = value.get("lora")
             strength = _float(value.get("strength", 1.0))
             if value.get("on", True) and name and name != "None" and strength:
-                yield name, strength
+                yield name, strength, bool(value.get("adapt"))
         return
     name = _literal(prompt, inputs.get("lora_name"))
     raw = inputs.get("strength_model", inputs.get("strength"))
     strength = _float(_literal(prompt, raw)) if raw is not None else None
     if isinstance(name, str) and name and name != "None" and strength:
-        yield name, strength
+        yield name, strength, False
+
+
+def _settings_tag(prompt: dict[str, Any], inputs: dict[str, Any]) -> str:
+    settings = {k: _literal(prompt, inputs.get(k)) for k in DEFAULT_ADAPT}
+    try:
+        return adapt_tag(**settings)
+    except (AttributeError, TypeError):
+        return "adapted"
+
+
+def _row_tag(prompt: dict[str, Any], stack_inputs: dict[str, Any]) -> str:
+    """Tag for a stack row marked adapt: from its Lora Adapt Settings input, else the defaults."""
+    link = stack_inputs.get("adapt_settings")
+    if isinstance(link, list) and len(link) == 2:
+        return _settings_tag(prompt, prompt.get(str(link[0]), {}).get("inputs", {}))
+    return adapt_tag(**DEFAULT_ADAPT)
 
 
 def _adapt_tags(prompt: dict[str, Any]) -> dict[str, str]:
@@ -104,14 +123,7 @@ def _adapt_tags(prompt: dict[str, Any]) -> dict[str, str]:
         if class_type not in ("CharlierzAdaptLoraStack", "CharlierzLoraLoaderAdapted"):
             continue
         inputs = node.get("inputs", {})
-        settings = {
-            k: _literal(prompt, inputs.get(k))
-            for k in ("layers", "mode", "max_rank", "rank_floor", "energy_threshold")
-        }
-        try:
-            tag = adapt_tag(**settings)
-        except (AttributeError, TypeError):
-            tag = "adapted"
+        tag = _settings_tag(prompt, inputs)
         if class_type == "CharlierzLoraLoaderAdapted":
             tags[node_id] = tag
             continue

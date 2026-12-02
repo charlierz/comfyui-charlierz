@@ -29,6 +29,13 @@ LAYER_CHOICES = {
     "attn": ("attn",),
     "all": None,
 }
+DEFAULT_ADAPT = {
+    "layers": "mlp",
+    "mode": "energy",
+    "max_rank": 8,
+    "rank_floor": 4,
+    "energy_threshold": 0.995,
+}
 
 # (down suffix, up suffix) pairs, longest first so ".lora_A.default.weight" wins over ".lora_A".
 _PAIR_SUFFIXES = (
