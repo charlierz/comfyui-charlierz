@@ -150,6 +150,7 @@ Requires both ComfyUI-Impact-Pack (for `DetailerHook` and the consuming detailer
 - `H3 Motion Context Resize Latent` resizes only the video stream of an H3 AV latent (e.g. a saved motion context) to a smaller grid, keeping the audio stream.
 - `Reload Workflow from Disk` (Alt+R, or `Reload from Disk` in a tab's right-click menu) reloads a saved workflow into its tab, for edits made outside the browser. Unsaved changes prompt first.
 - Video Helper Suite save format `video/ffv1-bt709-mkv.json`: lossless FFV1 MKV tagged BT.709 limited range, from `video_formats/`.
+- Dropping or opening an `.mkv` saved by Video Helper Suite (with `save_metadata`) loads its embedded workflow, so the first-frame PNG (VHS setting `Save png of first frame for metadata`) can be turned off.
 
 ## Installation
 
