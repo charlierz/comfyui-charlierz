@@ -110,6 +110,8 @@ class PlanOutpaintTests(unittest.TestCase):
         self.assertAlmostEqual(got.x + got.w / 2, 0.5)
         self.assertAlmostEqual(got.y + got.h / 2, 0.5)
         self.assertLess(got.h, target.h)  # subject smaller than the box
+        self.assertAlmostEqual(plan.size_factor, 1.0)
+        self.assertAlmostEqual(plan.position_factor, 1.75)
 
     def test_size_priority_keeps_the_scale_and_clamps_the_position(self):
         detected = Box(450, 800, 100, 150)
@@ -141,7 +143,7 @@ class BoundingBoxInputTests(unittest.TestCase):
         ]
         target = [[{"x": 50, "y": 250, "width": 50, "height": 50}]]
 
-        factor, horizontal, vertical, preview = OutpaintFromBox().plan(
+        factor, horizontal, vertical, preview, info = OutpaintFromBox().plan(
             image,
             4.0,
             priority="size",
@@ -156,6 +158,9 @@ class BoundingBoxInputTests(unittest.TestCase):
         self.assertAlmostEqual(horizontal, 1.0)
         self.assertAlmostEqual(vertical, 0.7)
         self.assertEqual(tuple(preview.shape), (1, 2000, 2000, 3))
+        self.assertIn("extend_factor 2.000", info)
+        self.assertIn("horizontal 1.000  vertical 0.700", info)
+        self.assertIn("clamped", info)  # horizontal target not reachable
 
     def test_reads_kjnodes_xyxy_boxes(self):
         self.assertEqual(boxes_from([(10, 20, 30, 60)]), [Box(10, 20, 20, 40)])
@@ -169,7 +174,7 @@ class BoundingBoxInputTests(unittest.TestCase):
         # Target (0.5, 0.3, 0.1, 0.1) of the final frame, drawn on a 500 px canvas.
         target = [(250, 150, 300, 200)]
 
-        factor, horizontal, vertical, _ = OutpaintFromBox().plan(
+        factor, horizontal, vertical, _, _ = OutpaintFromBox().plan(
             image, 4.0, detected=detected, target=target, target_canvas=mask
         )
 

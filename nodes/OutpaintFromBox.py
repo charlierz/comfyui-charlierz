@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import torch
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 log = logging.getLogger(__name__)
 
@@ -39,6 +39,18 @@ class OutpaintPlan:
     left: float
     top: float
     clamped: bool
+    size_factor: float = 1.0
+    position_factor: float = 1.0
+
+    def describe(self, match_size: str) -> str:
+        lines = [
+            f"extend_factor {self.extend_factor:.3f}",
+            f"horizontal {self.horizontal:.3f}  vertical {self.vertical:.3f}",
+            f"size ({match_size}) {self.size_factor:.3f}  position {self.position_factor:.3f}",
+        ]
+        if self.clamped:
+            lines.append("clamped: target not fully reachable")
+        return "\n".join(lines)
 
 
 def _is_xyxy(value) -> bool:
@@ -121,21 +133,22 @@ def plan_outpaint(
     """
     scale_w = detected.w / image_w / target.w
     scale_h = detected.h / image_h / target.h
-    wanted = {
+    size_factor = {
         "width": scale_w,
         "height": scale_h,
         "area": math.sqrt(scale_w * scale_h),
     }[match_size]
-    if priority == "position":
-        wanted = max(
-            wanted,
-            _factor_to_reach(
-                (detected.x + detected.w / 2) / image_w, target.x + target.w / 2
-            ),
-            _factor_to_reach(
-                (detected.y + detected.h / 2) / image_h, target.y + target.h / 2
-            ),
-        )
+    position_factor = max(
+        _factor_to_reach(
+            (detected.x + detected.w / 2) / image_w, target.x + target.w / 2
+        ),
+        _factor_to_reach(
+            (detected.y + detected.h / 2) / image_h, target.y + target.h / 2
+        ),
+    )
+    wanted = (
+        max(size_factor, position_factor) if priority == "position" else size_factor
+    )
     factor = min(max(wanted, 1.0), max_extend)
     clamped = not math.isclose(factor, wanted, rel_tol=1e-3)
 
@@ -150,11 +163,20 @@ def plan_outpaint(
     )
     horizontal = 1.0 - left / extra_w if extra_w > 0 else 0.5
     vertical = top / extra_h if extra_h > 0 else 0.5
-    return OutpaintPlan(factor, horizontal, vertical, left, top, clamped or cl or ct)
+    return OutpaintPlan(
+        factor,
+        horizontal,
+        vertical,
+        left,
+        top,
+        clamped or cl or ct,
+        size_factor,
+        position_factor,
+    )
 
 
 def render_plan(
-    image: torch.Tensor, plan: OutpaintPlan, detected: Box, target: Box
+    image: torch.Tensor, plan: OutpaintPlan, detected: Box, target: Box, text: str = ""
 ) -> torch.Tensor:
     """Draft placed on the planned frame; green = target box, red = where the subject lands."""
     h, w = image.shape[1], image.shape[2]
@@ -181,6 +203,16 @@ def render_plan(
     )
     draw.rectangle(t, outline=(0, 220, 0), width=line)
     draw.rectangle(d, outline=(230, 30, 30), width=line)
+    if text:
+        size = max(14, round(min(fw, fh) / 28))
+        try:
+            font = ImageFont.load_default(size)
+        except TypeError:
+            font = ImageFont.load_default()
+        pad = size // 2
+        box = draw.multiline_textbbox((pad, pad), text, font=font)
+        draw.rectangle((0, 0, box[2] + pad, box[3] + pad), fill=(0, 0, 0))
+        draw.multiline_text((pad, pad), text, font=font, fill=(255, 255, 255))
     return torch.from_numpy(np.asarray(canvas).astype(np.float32) / 255.0)[None]
 
 
@@ -233,8 +265,8 @@ class OutpaintFromBox:
             },
         }
 
-    RETURN_TYPES = ("FLOAT", "FLOAT", "FLOAT", "IMAGE")
-    RETURN_NAMES = ("extend_factor", "horizontal", "vertical", "preview")
+    RETURN_TYPES = ("FLOAT", "FLOAT", "FLOAT", "IMAGE", "STRING")
+    RETURN_NAMES = ("extend_factor", "horizontal", "vertical", "preview", "info")
     FUNCTION = "plan"
     CATEGORY = "charlierz/Utils"
     DESCRIPTION = "Outpaint settings that move the largest detected box onto the target box, keeping the aspect ratio."
@@ -261,15 +293,14 @@ class OutpaintFromBox:
         goal = Box(goal.x / cw, goal.y / ch, goal.w / cw, goal.h / ch)
         h, w = image.shape[1], image.shape[2]
         plan = plan_outpaint(w, h, found, goal, max_extend, priority, match_size)
-        if plan.clamped:
-            log.warning(
-                "Outpaint From Box: target not fully reachable by outpainting; using the nearest frame."
-            )
+        info = plan.describe(match_size)
+        log.info("Outpaint From Box: %s", info.replace("\n", "; "))
         return (
             plan.extend_factor,
             plan.horizontal,
             plan.vertical,
-            render_plan(image, plan, found, goal),
+            render_plan(image, plan, found, goal, info),
+            info,
         )
 
 
