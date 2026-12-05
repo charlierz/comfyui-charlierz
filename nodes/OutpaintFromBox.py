@@ -90,17 +90,44 @@ def _share(extra: float, wanted: float) -> tuple[float, bool]:
     return placed, not math.isclose(placed, wanted, abs_tol=0.5)
 
 
+def _factor_to_reach(subject: float, target: float) -> float:
+    """Smallest extend factor that lets a centre at fraction `subject` of the image sit at
+    fraction `target` of the frame (padding before it must lie in [0, (factor - 1) * size])."""
+    need = 1.0
+    if target > 0:
+        need = max(need, subject / target)
+    if target < 1:
+        need = max(need, (1 - subject) / (1 - target))
+    return need
+
+
 def plan_outpaint(
     image_w: float,
     image_h: float,
     detected: Box,
     target: Box,
     max_extend: float = 4.0,
+    priority: str = "position",
 ) -> OutpaintPlan:
-    """`detected` is in image pixels; `target` is in fractions of the final frame."""
+    """`detected` is in image pixels; `target` is in fractions of the final frame.
+
+    With priority "position" the frame grows at least enough to put the centres
+    together, even if the subject ends up smaller than the target box. With
+    "size" the target box only sets the scale and the position is clamped.
+    """
     scale_w = detected.w / image_w / target.w
     scale_h = detected.h / image_h / target.h
     wanted = math.sqrt(scale_w * scale_h)
+    if priority == "position":
+        wanted = max(
+            wanted,
+            _factor_to_reach(
+                (detected.x + detected.w / 2) / image_w, target.x + target.w / 2
+            ),
+            _factor_to_reach(
+                (detected.y + detected.h / 2) / image_h, target.y + target.h / 2
+            ),
+        )
     factor = min(max(wanted, 1.0), max_extend)
     clamped = not math.isclose(factor, wanted, rel_tol=1e-3)
 
@@ -159,6 +186,13 @@ class OutpaintFromBox:
                     "FLOAT",
                     {"default": 4.0, "min": 1.0, "max": 10.0, "step": 0.1},
                 ),
+                "priority": (
+                    ["position", "size"],
+                    {
+                        "default": "position",
+                        "tooltip": "position: zoom out as far as needed to put the subject on the box. size: match the box size and move the subject only as far as that allows.",
+                    },
+                ),
             },
             "optional": {
                 "detected": (
@@ -190,7 +224,15 @@ class OutpaintFromBox:
     CATEGORY = "charlierz/Utils"
     DESCRIPTION = "Outpaint settings that move the largest detected box onto the target box, keeping the aspect ratio."
 
-    def plan(self, image, max_extend, detected=None, target=None, target_canvas=None):
+    def plan(
+        self,
+        image,
+        max_extend,
+        priority="position",
+        detected=None,
+        target=None,
+        target_canvas=None,
+    ):
         if target is None or target_canvas is None:
             raise ValueError("Connect a target box and the canvas it was drawn on.")
         found = largest(boxes_from(detected))
@@ -202,7 +244,7 @@ class OutpaintFromBox:
         cw, ch = target_canvas.shape[2], target_canvas.shape[1]
         goal = Box(goal.x / cw, goal.y / ch, goal.w / cw, goal.h / ch)
         h, w = image.shape[1], image.shape[2]
-        plan = plan_outpaint(w, h, found, goal, max_extend)
+        plan = plan_outpaint(w, h, found, goal, max_extend, priority)
         if plan.clamped:
             log.warning(
                 "Outpaint From Box: target not fully reachable by outpainting; using the nearest frame."

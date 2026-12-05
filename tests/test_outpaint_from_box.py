@@ -41,7 +41,11 @@ class PlanOutpaintTests(unittest.TestCase):
 
     def test_a_target_larger_than_the_subject_cannot_crop(self):
         plan = plan_outpaint(
-            1000, 1000, Box(450, 450, 100, 100), Box(0.25, 0.25, 0.5, 0.5)
+            1000,
+            1000,
+            Box(450, 450, 100, 100),
+            Box(0.25, 0.25, 0.5, 0.5),
+            priority="size",
         )
 
         self.assertEqual(plan.extend_factor, 1.0)
@@ -50,16 +54,46 @@ class PlanOutpaintTests(unittest.TestCase):
     def test_the_subject_cannot_move_past_the_draft_edge(self):
         # Subject at the left edge cannot be placed on the right of a frame only 2x wide.
         plan = plan_outpaint(
-            1000, 1000, Box(0, 450, 100, 100), Box(0.9, 0.45, 0.05, 0.05)
+            1000,
+            1000,
+            Box(0, 450, 100, 100),
+            Box(0.9, 0.45, 0.05, 0.05),
+            priority="size",
         )
 
         self.assertAlmostEqual(plan.left, 1000)
         self.assertTrue(plan.clamped)
 
     def test_mismatched_box_shapes_use_the_geometric_mean_scale(self):
-        plan = plan_outpaint(1000, 1000, Box(0, 0, 400, 100), Box(0, 0, 0.1, 0.1))
+        plan = plan_outpaint(
+            1000, 1000, Box(0, 0, 400, 100), Box(0, 0, 0.1, 0.1), priority="size"
+        )
 
         self.assertAlmostEqual(plan.extend_factor, 2.0)
+
+    def test_position_priority_zooms_out_until_the_centres_meet(self):
+        # Same size as the subject, but centred while the subject sits low: the
+        # frame must grow so there is room below the subject.
+        detected = Box(450, 800, 100, 150)  # centre (0.5, 0.875)
+        target = Box(0.45, 0.425, 0.1, 0.15)  # centre (0.5, 0.5)
+
+        plan = plan_outpaint(1000, 1000, detected, target)
+        got = landed(plan, 1000, 1000, detected)
+
+        self.assertAlmostEqual(plan.extend_factor, 1.75)
+        self.assertFalse(plan.clamped)
+        self.assertAlmostEqual(got.x + got.w / 2, 0.5)
+        self.assertAlmostEqual(got.y + got.h / 2, 0.5)
+        self.assertLess(got.h, target.h)  # subject smaller than the box
+
+    def test_size_priority_keeps_the_scale_and_clamps_the_position(self):
+        detected = Box(450, 800, 100, 150)
+        target = Box(0.45, 0.425, 0.1, 0.15)
+
+        plan = plan_outpaint(1000, 1000, detected, target, priority="size")
+
+        self.assertAlmostEqual(plan.extend_factor, 1.0)
+        self.assertTrue(plan.clamped)
 
 
 class BoundingBoxInputTests(unittest.TestCase):
@@ -83,7 +117,7 @@ class BoundingBoxInputTests(unittest.TestCase):
         target = [[{"x": 50, "y": 250, "width": 50, "height": 50}]]
 
         factor, horizontal, vertical, preview = OutpaintFromBox().plan(
-            image, 4.0, detected, target, canvas
+            image, 4.0, "size", detected, target, canvas
         )
 
         self.assertAlmostEqual(factor, 2.0)
@@ -106,7 +140,7 @@ class BoundingBoxInputTests(unittest.TestCase):
         target = [(250, 150, 300, 200)]
 
         factor, horizontal, vertical, _ = OutpaintFromBox().plan(
-            image, 4.0, detected, target, mask
+            image, 4.0, "position", detected, target, mask
         )
 
         self.assertAlmostEqual(factor, 2.0)
@@ -118,6 +152,7 @@ class BoundingBoxInputTests(unittest.TestCase):
             OutpaintFromBox().plan(
                 torch.zeros(1, 64, 64, 3),
                 4.0,
+                "position",
                 [[]],
                 {"x": 0, "y": 0, "width": 8, "height": 8},
                 torch.zeros(1, 64, 64, 3),
