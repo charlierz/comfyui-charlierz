@@ -93,6 +93,26 @@ class BoundingBoxInputTests(unittest.TestCase):
         self.assertAlmostEqual(vertical, 0.7)
         self.assertEqual(tuple(preview.shape), (1, 2000, 2000, 3))
 
+    def test_reads_kjnodes_xyxy_boxes(self):
+        self.assertEqual(boxes_from([(10, 20, 30, 60)]), [Box(10, 20, 20, 40)])
+        self.assertEqual(boxes_from([[10, 20, 30, 60]]), [Box(10, 20, 20, 40)])
+        self.assertEqual(boxes_from((10, 20, 30, 60)), [Box(10, 20, 20, 40)])
+
+    def test_node_takes_a_points_editor_box_and_mask_canvas(self):
+        image = torch.zeros(1, 1000, 1000, 3)
+        mask = torch.zeros(1, 500, 500)
+        detected = {"x": 100, "y": 100, "width": 200, "height": 200}
+        # Target (0.5, 0.3, 0.1, 0.1) of the final frame, drawn on a 500 px canvas.
+        target = [(250, 150, 300, 200)]
+
+        factor, horizontal, vertical, _ = OutpaintFromBox().plan(
+            image, 4.0, detected, target, mask
+        )
+
+        self.assertAlmostEqual(factor, 2.0)
+        self.assertAlmostEqual(horizontal, 0.1)  # 900 of 1000 px go left
+        self.assertAlmostEqual(vertical, 0.5)
+
     def test_node_explains_an_empty_detection(self):
         with self.assertRaisesRegex(ValueError, "found nothing"):
             OutpaintFromBox().plan(

@@ -41,19 +41,43 @@ class OutpaintPlan:
     clamped: bool
 
 
+def _is_xyxy(value) -> bool:
+    return (
+        isinstance(value, (list, tuple))
+        and len(value) == 4
+        and all(isinstance(v, (int, float)) for v in value)
+    )
+
+
+def _box(value) -> Box | None:
+    if isinstance(value, dict):
+        box = Box(
+            float(value["x"]),
+            float(value["y"]),
+            float(value["width"]),
+            float(value["height"]),
+        )
+    elif _is_xyxy(value):
+        x1, y1, x2, y2 = (float(v) for v in value)
+        box = Box(min(x1, x2), min(y1, y2), abs(x2 - x1), abs(y2 - y1))
+    else:
+        return None
+    return box if box.w > 0 and box.h > 0 else None
+
+
 def boxes_from(value) -> list[Box]:
-    """Read ComfyUI's BOUNDING_BOX value: a box, a list of boxes, or one list per frame (first frame used)."""
+    """Read a box, a list of boxes, or one list per frame (first frame used).
+
+    Boxes are ComfyUI BOUNDING_BOX dicts (x, y, width, height) or KJNodes BBOX
+    tuples in xyxy order.
+    """
     if value is None:
         return []
-    if isinstance(value, dict):
+    if isinstance(value, dict) or _is_xyxy(value):
         value = [value]
-    if value and isinstance(value[0], list):
+    if value and isinstance(value[0], list) and not _is_xyxy(value[0]):
         value = value[0]
-    return [
-        Box(float(b["x"]), float(b["y"]), float(b["width"]), float(b["height"]))
-        for b in value
-        if isinstance(b, dict) and b.get("width", 0) > 0 and b.get("height", 0) > 0
-    ]
+    return [box for box in map(_box, value) if box is not None]
 
 
 def largest(boxes: list[Box]) -> Box | None:
@@ -145,16 +169,16 @@ class OutpaintFromBox:
                     },
                 ),
                 "target": (
-                    "BOUNDING_BOX",
+                    "BOUNDING_BOX,BBOX",
                     {
                         "forceInput": True,
-                        "tooltip": "Where the subject should be in the final frame; the largest box is used.",
+                        "tooltip": "Where the subject should be in the final frame; the largest box is used. BBOX boxes must be xyxy.",
                     },
                 ),
                 "target_canvas": (
-                    "IMAGE",
+                    "IMAGE,MASK",
                     {
-                        "tooltip": "Image the target box was drawn on (Create Bounding Boxes preview); gives its size.",
+                        "tooltip": "Image or mask the size of the canvas the target box was drawn on (for example the Points Editor bbox_mask).",
                     },
                 ),
             },
