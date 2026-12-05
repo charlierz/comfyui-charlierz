@@ -108,16 +108,24 @@ def plan_outpaint(
     target: Box,
     max_extend: float = 4.0,
     priority: str = "position",
+    match_size: str = "width",
 ) -> OutpaintPlan:
     """`detected` is in image pixels; `target` is in fractions of the final frame.
 
     With priority "position" the frame grows at least enough to put the centres
     together, even if the subject ends up smaller than the target box. With
     "size" the target box only sets the scale and the position is clamped.
+
+    `match_size` picks which box dimension sets the scale: "width", "height",
+    or "area" (geometric mean of both).
     """
     scale_w = detected.w / image_w / target.w
     scale_h = detected.h / image_h / target.h
-    wanted = math.sqrt(scale_w * scale_h)
+    wanted = {
+        "width": scale_w,
+        "height": scale_h,
+        "area": math.sqrt(scale_w * scale_h),
+    }[match_size]
     if priority == "position":
         wanted = max(
             wanted,
@@ -193,6 +201,13 @@ class OutpaintFromBox:
                         "tooltip": "position: zoom out as far as needed to put the subject on the box. size: match the box size and move the subject only as far as that allows.",
                     },
                 ),
+                "match_size": (
+                    ["width", "height", "area"],
+                    {
+                        "default": "width",
+                        "tooltip": "Which box dimension sets the zoom: width, height, or area (both).",
+                    },
+                ),
             },
             "optional": {
                 "detected": (
@@ -229,6 +244,7 @@ class OutpaintFromBox:
         image,
         max_extend,
         priority="position",
+        match_size="width",
         detected=None,
         target=None,
         target_canvas=None,
@@ -244,7 +260,7 @@ class OutpaintFromBox:
         cw, ch = target_canvas.shape[2], target_canvas.shape[1]
         goal = Box(goal.x / cw, goal.y / ch, goal.w / cw, goal.h / ch)
         h, w = image.shape[1], image.shape[2]
-        plan = plan_outpaint(w, h, found, goal, max_extend, priority)
+        plan = plan_outpaint(w, h, found, goal, max_extend, priority, match_size)
         if plan.clamped:
             log.warning(
                 "Outpaint From Box: target not fully reachable by outpainting; using the nearest frame."

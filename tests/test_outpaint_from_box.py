@@ -64,12 +64,37 @@ class PlanOutpaintTests(unittest.TestCase):
         self.assertAlmostEqual(plan.left, 1000)
         self.assertTrue(plan.clamped)
 
-    def test_mismatched_box_shapes_use_the_geometric_mean_scale(self):
+    def test_area_matching_uses_the_geometric_mean_scale(self):
         plan = plan_outpaint(
-            1000, 1000, Box(0, 0, 400, 100), Box(0, 0, 0.1, 0.1), priority="size"
+            1000,
+            1000,
+            Box(0, 0, 400, 100),
+            Box(0, 0, 0.1, 0.1),
+            priority="size",
+            match_size="area",
         )
 
         self.assertAlmostEqual(plan.extend_factor, 2.0)
+
+    def test_size_matches_the_box_width_by_default(self):
+        # Box twice as tall as the subject: only the width sets the zoom.
+        plan = plan_outpaint(
+            1000, 1000, Box(0, 0, 200, 100), Box(0, 0, 0.1, 0.1), priority="size"
+        )
+
+        self.assertAlmostEqual(plan.extend_factor, 2.0)
+
+    def test_height_matching_ignores_the_width(self):
+        plan = plan_outpaint(
+            1000,
+            1000,
+            Box(0, 0, 200, 100),
+            Box(0, 0, 0.1, 0.1),
+            priority="size",
+            match_size="height",
+        )
+
+        self.assertAlmostEqual(plan.extend_factor, 1.0)
 
     def test_position_priority_zooms_out_until_the_centres_meet(self):
         # Same size as the subject, but centred while the subject sits low: the
@@ -117,7 +142,12 @@ class BoundingBoxInputTests(unittest.TestCase):
         target = [[{"x": 50, "y": 250, "width": 50, "height": 50}]]
 
         factor, horizontal, vertical, preview = OutpaintFromBox().plan(
-            image, 4.0, "size", detected, target, canvas
+            image,
+            4.0,
+            priority="size",
+            detected=detected,
+            target=target,
+            target_canvas=canvas,
         )
 
         self.assertAlmostEqual(factor, 2.0)
@@ -140,7 +170,7 @@ class BoundingBoxInputTests(unittest.TestCase):
         target = [(250, 150, 300, 200)]
 
         factor, horizontal, vertical, _ = OutpaintFromBox().plan(
-            image, 4.0, "position", detected, target, mask
+            image, 4.0, detected=detected, target=target, target_canvas=mask
         )
 
         self.assertAlmostEqual(factor, 2.0)
@@ -152,10 +182,9 @@ class BoundingBoxInputTests(unittest.TestCase):
             OutpaintFromBox().plan(
                 torch.zeros(1, 64, 64, 3),
                 4.0,
-                "position",
-                [[]],
-                {"x": 0, "y": 0, "width": 8, "height": 8},
-                torch.zeros(1, 64, 64, 3),
+                detected=[[]],
+                target={"x": 0, "y": 0, "width": 8, "height": 8},
+                target_canvas=torch.zeros(1, 64, 64, 3),
             )
 
 
