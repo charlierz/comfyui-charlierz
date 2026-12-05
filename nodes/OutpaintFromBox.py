@@ -1,0 +1,195 @@
+"""Plan an outpaint so a detected subject lands on a target box.
+
+The plan uses the extend_factor / horizontal / vertical convention of the image
+workflow's Finish stage: the canvas grows by `extend_factor` on both axes,
+`horizontal` is the share of the extra width added on the right and `vertical`
+the share of the extra height added on top.
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+from dataclasses import dataclass
+
+import numpy as np
+import torch
+from PIL import Image, ImageDraw
+
+log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class Box:
+    x: float
+    y: float
+    w: float
+    h: float
+
+    @property
+    def area(self) -> float:
+        return self.w * self.h
+
+
+@dataclass(frozen=True)
+class OutpaintPlan:
+    extend_factor: float
+    horizontal: float
+    vertical: float
+    left: float
+    top: float
+    clamped: bool
+
+
+def boxes_from(value) -> list[Box]:
+    """Read ComfyUI's BOUNDING_BOX value: a box, a list of boxes, or one list per frame (first frame used)."""
+    if value is None:
+        return []
+    if isinstance(value, dict):
+        value = [value]
+    if value and isinstance(value[0], list):
+        value = value[0]
+    return [
+        Box(float(b["x"]), float(b["y"]), float(b["width"]), float(b["height"]))
+        for b in value
+        if isinstance(b, dict) and b.get("width", 0) > 0 and b.get("height", 0) > 0
+    ]
+
+
+def largest(boxes: list[Box]) -> Box | None:
+    return max(boxes, key=lambda b: b.area, default=None)
+
+
+def _share(extra: float, wanted: float) -> tuple[float, bool]:
+    """Clamp the padding before the subject to [0, extra]; return it and whether it was clamped."""
+    placed = min(max(wanted, 0.0), extra)
+    return placed, not math.isclose(placed, wanted, abs_tol=0.5)
+
+
+def plan_outpaint(
+    image_w: float,
+    image_h: float,
+    detected: Box,
+    target: Box,
+    max_extend: float = 4.0,
+) -> OutpaintPlan:
+    """`detected` is in image pixels; `target` is in fractions of the final frame."""
+    scale_w = detected.w / image_w / target.w
+    scale_h = detected.h / image_h / target.h
+    wanted = math.sqrt(scale_w * scale_h)
+    factor = min(max(wanted, 1.0), max_extend)
+    clamped = not math.isclose(factor, wanted, rel_tol=1e-3)
+
+    frame_w, frame_h = factor * image_w, factor * image_h
+    extra_w, extra_h = frame_w - image_w, frame_h - image_h
+    # Align centres: they are less sensitive to box shape than corners.
+    left, cl = _share(
+        extra_w, (target.x + target.w / 2) * frame_w - (detected.x + detected.w / 2)
+    )
+    top, ct = _share(
+        extra_h, (target.y + target.h / 2) * frame_h - (detected.y + detected.h / 2)
+    )
+    horizontal = 1.0 - left / extra_w if extra_w > 0 else 0.5
+    vertical = top / extra_h if extra_h > 0 else 0.5
+    return OutpaintPlan(factor, horizontal, vertical, left, top, clamped or cl or ct)
+
+
+def render_plan(
+    image: torch.Tensor, plan: OutpaintPlan, detected: Box, target: Box
+) -> torch.Tensor:
+    """Draft placed on the planned frame; green = target box, red = where the subject lands."""
+    h, w = image.shape[1], image.shape[2]
+    fw, fh = round(w * plan.extend_factor), round(h * plan.extend_factor)
+    canvas = Image.new("RGB", (fw, fh), (60, 60, 60))
+    draft = Image.fromarray(
+        (image[0, ..., :3].cpu().numpy() * 255).clip(0, 255).astype(np.uint8)
+    )
+    left, top = round(plan.left), round(plan.top)
+    canvas.paste(draft, (left, top))
+    draw = ImageDraw.Draw(canvas)
+    line = max(2, round(min(fw, fh) / 200))
+    t = (
+        target.x * fw,
+        target.y * fh,
+        (target.x + target.w) * fw,
+        (target.y + target.h) * fh,
+    )
+    d = (
+        left + detected.x,
+        top + detected.y,
+        left + detected.x + detected.w,
+        top + detected.y + detected.h,
+    )
+    draw.rectangle(t, outline=(0, 220, 0), width=line)
+    draw.rectangle(d, outline=(230, 30, 30), width=line)
+    return torch.from_numpy(np.asarray(canvas).astype(np.float32) / 255.0)[None]
+
+
+class OutpaintFromBox:
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "image": ("IMAGE", {"tooltip": "The image to outpaint (the draft)."}),
+                "max_extend": (
+                    "FLOAT",
+                    {"default": 4.0, "min": 1.0, "max": 10.0, "step": 0.1},
+                ),
+            },
+            "optional": {
+                "detected": (
+                    "BOUNDING_BOX",
+                    {
+                        "forceInput": True,
+                        "tooltip": "Boxes found in the image; the largest is matched.",
+                    },
+                ),
+                "target": (
+                    "BOUNDING_BOX",
+                    {
+                        "forceInput": True,
+                        "tooltip": "Where the subject should be in the final frame; the largest box is used.",
+                    },
+                ),
+                "target_canvas": (
+                    "IMAGE",
+                    {
+                        "tooltip": "Image the target box was drawn on (Create Bounding Boxes preview); gives its size.",
+                    },
+                ),
+            },
+        }
+
+    RETURN_TYPES = ("FLOAT", "FLOAT", "FLOAT", "IMAGE")
+    RETURN_NAMES = ("extend_factor", "horizontal", "vertical", "preview")
+    FUNCTION = "plan"
+    CATEGORY = "charlierz/Utils"
+    DESCRIPTION = "Outpaint settings that move the largest detected box onto the target box, keeping the aspect ratio."
+
+    def plan(self, image, max_extend, detected=None, target=None, target_canvas=None):
+        if target is None or target_canvas is None:
+            raise ValueError("Connect a target box and the canvas it was drawn on.")
+        found = largest(boxes_from(detected))
+        if found is None:
+            raise ValueError("The detector found nothing in the image.")
+        goal = largest(boxes_from(target))
+        if goal is None:
+            raise ValueError("Draw a target box.")
+        cw, ch = target_canvas.shape[2], target_canvas.shape[1]
+        goal = Box(goal.x / cw, goal.y / ch, goal.w / cw, goal.h / ch)
+        h, w = image.shape[1], image.shape[2]
+        plan = plan_outpaint(w, h, found, goal, max_extend)
+        if plan.clamped:
+            log.warning(
+                "Outpaint From Box: target not fully reachable by outpainting; using the nearest frame."
+            )
+        return (
+            plan.extend_factor,
+            plan.horizontal,
+            plan.vertical,
+            render_plan(image, plan, found, goal),
+        )
+
+
+NODE_CLASS_MAPPINGS = {"CharlierzOutpaintFromBox": OutpaintFromBox}
+NODE_DISPLAY_NAME_MAPPINGS = {"CharlierzOutpaintFromBox": "Outpaint From Box"}
