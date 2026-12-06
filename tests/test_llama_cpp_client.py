@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 import unittest
 from unittest.mock import patch
 
@@ -31,6 +33,22 @@ class LlamaCppInputTypesTests(unittest.TestCase):
         self.assertTrue(LlamaCppChat.VALIDATE_INPUTS(model="dynamic-model"))
         self.assertTrue(LlamaCppVisionChat.VALIDATE_INPUTS(model="dynamic-model"))
         self.assertEqual(LlamaCppChat.VALIDATE_INPUTS(model=""), "model is required")
+
+
+class LlamaCppPayloadTests(unittest.TestCase):
+    def test_json_schema_becomes_response_format(self):
+        from nodes.LlamaCpp import _build_chat_payload
+
+        schema = {"type": "object", "properties": {"pose": {"type": "string"}}}
+        payload = _build_chat_payload("m", [], reasoning=False, seed=-1, json_schema=json.dumps(schema))
+
+        self.assertEqual(payload["response_format"]["type"], "json_schema")
+        self.assertEqual(payload["response_format"]["json_schema"]["schema"], schema)
+
+    def test_no_response_format_without_schema(self):
+        from nodes.LlamaCpp import _build_chat_payload
+
+        self.assertNotIn("response_format", _build_chat_payload("m", [], reasoning=False, seed=-1))
 
 
 class LlamaCppChatErrorHandlingTests(unittest.TestCase):

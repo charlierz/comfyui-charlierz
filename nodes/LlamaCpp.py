@@ -55,7 +55,16 @@ class LlamaCppChat:
                     "BOOLEAN",
                     {"default": False},
                 ),
-            }
+            },
+            "optional": {
+                "json_schema": (
+                    "STRING",
+                    {
+                        "forceInput": True,
+                        "tooltip": "JSON Schema for the reply; the server constrains output to it.",
+                    },
+                ),
+            },
         }
 
     RETURN_TYPES = ("STRING", "STRING")
@@ -79,6 +88,7 @@ class LlamaCppChat:
         seed,
         timeout_seconds,
         unload_after_run,
+        json_schema="",
     ):
         server_url = normalize_server_url(server_url)
         model = model.strip()
@@ -95,6 +105,7 @@ class LlamaCppChat:
             messages=messages,
             reasoning=reasoning,
             seed=seed,
+            json_schema=json_schema,
         )
 
         try:
@@ -146,7 +157,16 @@ class LlamaCppVisionChat:
                     "BOOLEAN",
                     {"default": False},
                 ),
-            }
+            },
+            "optional": {
+                "json_schema": (
+                    "STRING",
+                    {
+                        "forceInput": True,
+                        "tooltip": "JSON Schema for the reply; the server constrains output to it.",
+                    },
+                ),
+            },
         }
 
     RETURN_TYPES = ("STRING", "STRING")
@@ -171,6 +191,7 @@ class LlamaCppVisionChat:
         seed,
         timeout_seconds,
         unload_after_run,
+        json_schema="",
     ):
         server_url = normalize_server_url(server_url)
         model = model.strip()
@@ -202,6 +223,7 @@ class LlamaCppVisionChat:
             messages=messages,
             reasoning=reasoning,
             seed=seed,
+            json_schema=json_schema,
         )
 
         try:
@@ -224,6 +246,7 @@ def _build_chat_payload(
     messages: list[dict[str, Any]],
     reasoning: bool,
     seed: int,
+    json_schema: str = "",
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "model": model,
@@ -233,6 +256,11 @@ def _build_chat_payload(
     }
     if seed >= 0:
         payload["seed"] = seed
+    if json_schema and json_schema.strip():
+        payload["response_format"] = {
+            "type": "json_schema",
+            "json_schema": {"name": "response", "strict": True, "schema": json.loads(json_schema)},
+        }
     return payload
 
 

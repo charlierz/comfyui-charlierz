@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 import unittest
@@ -21,7 +22,7 @@ class PromptHelperCategoryTagTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             self._write(temp_dir, "appearance/hair/color.tsv", "tag\tcount\nblue_hair\t10\n")
             with patch("nodes.PromptHelper.TAG_POOLS_DIR", temp_dir):
-                (prompt,) = PromptHelperFillRequest().build(
+                prompt, _schema = PromptHelperFillRequest().build(
                     structured_prompt="{}",
                     fill_appearance=True,
                     clear_selected_categories=False,
@@ -32,6 +33,27 @@ class PromptHelperCategoryTagTests(unittest.TestCase):
 
         self.assertIn("appearance:", prompt)
         self.assertIn("blue hair", prompt)
+
+    def test_fill_request_outputs_schema_for_selected_categories(self):
+        _prompt, schema = PromptHelperFillRequest().build(
+            structured_prompt="{}",
+            fill_pose=True,
+            fill_scene=True,
+            clear_selected_categories=False,
+            include_category_tags=False,
+            max_tags_per_category=0,
+            user_prompt="",
+        )
+
+        self.assertEqual(
+            json.loads(schema),
+            {
+                "type": "object",
+                "properties": {"pose": {"type": "string"}, "scene": {"type": "string"}},
+                "required": ["pose", "scene"],
+                "additionalProperties": False,
+            },
+        )
 
     def _write(self, root: str, rel_path: str, content: str) -> None:
         path = os.path.join(root, rel_path)

@@ -69,8 +69,8 @@ class PromptHelperFillRequest:
             }
         }
 
-    RETURN_TYPES = ("STRING",)
-    RETURN_NAMES = ("llm_prompt",)
+    RETURN_TYPES = ("STRING", "STRING")
+    RETURN_NAMES = ("llm_prompt", "json_schema")
     FUNCTION = "build"
     CATEGORY = "charlierz/Prompt"
 
@@ -115,7 +115,7 @@ Rules:
                 tags = _read_category_tags(category, max_tags_per_category)
                 prompt += f"\n\n{category}:\n{', '.join(tags)}"
 
-        return (prompt,)
+        return (prompt, json.dumps(_fill_json_schema(selected_categories)))
 
 
 class PromptHelperFillApply:
@@ -148,6 +148,16 @@ class PromptHelperFillApply:
             result = {**original, **response}
 
         return (_combine_structured_prompt(result), json.dumps(result, ensure_ascii=False, indent=2))
+
+
+def _fill_json_schema(categories: list[str]) -> dict[str, Any]:
+    """Schema for the fill reply: exactly the selected categories, each a string."""
+    return {
+        "type": "object",
+        "properties": {category: {"type": "string"} for category in categories},
+        "required": list(categories),
+        "additionalProperties": False,
+    }
 
 
 def _selected_categories(values: dict[str, Any]) -> list[str]:
