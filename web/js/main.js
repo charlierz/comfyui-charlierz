@@ -504,7 +504,10 @@ function llamaCppModelSupportsImage(model) {
 async function reloadLlamaCppModels(node) {
   const serverUrl =
     getWidgetValue(node, "server_url") || "http://127.0.0.1:8080";
-  const params = new URLSearchParams({ server_url: serverUrl });
+  const params = new URLSearchParams({
+    server_url: serverUrl,
+    backend: getWidgetValue(node, "backend") || "",
+  });
 
   const response = await api.fetchApi(
     `/charlierz-llama-cpp/models?${params.toString()}`,
@@ -1561,7 +1564,11 @@ async function unloadLlamaCppModel(node) {
   const response = await api.fetchApi("/charlierz-llama-cpp/unload", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ server_url: serverUrl, model }),
+    body: JSON.stringify({
+      server_url: serverUrl,
+      model,
+      backend: getWidgetValue(node, "backend") || "",
+    }),
   });
   const result = await response.json();
   if (!response.ok || result.error) {

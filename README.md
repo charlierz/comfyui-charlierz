@@ -9,6 +9,7 @@ Personal ComfyUI custom nodes and browser extensions for image-prompt authoring,
 - `Llama.cpp Chat` calls an OpenAI-compatible llama.cpp server at `/v1/chat/completions`.
 - `Llama.cpp Vision Chat` sends a ComfyUI image as a PNG data URL and validates image support using `/models` metadata.
 - Frontend buttons reload model choices from `/models` metadata and unload the selected model.
+- `Llama.cpp Chat` has an optional `tabbyapi` backend for EXL3 models. It loads the model first and, with `unload_after_run`, fails unless the model's VRAM is released.
 
 ### Prompt Helper
 
@@ -174,6 +175,10 @@ No separate Python package installation is currently defined.
   - Tested with `llama-server` version `657 (0253fb2)`.
   - Uses `/v1/chat/completions`, `/models`, and `/models/unload`.
   - Sends `reasoning` and `chat_template_kwargs.enable_thinking` in chat payloads.
+- For the `tabbyapi` backend: a TabbyAPI server with inline model loading off.
+  - Tested with TabbyAPI `5a9afb1`.
+  - Uses `/v1/models`, `/v1/model`, `/v1/model/load`, and `/v1/model/unload`; load options come from the model folder's `tabby_config.yml`.
+  - Omits `reasoning`, which TabbyAPI rejects.
 - On startup, the plugin checks for generated tag files. If any are missing, it downloads the ignored Danbooru source CSVs and regenerates the missing runtime files.
 - To skip automatic tag-data bootstrap, set `COMFYUI_CHARLIERZ_SKIP_TAG_BOOTSTRAP=1` before starting ComfyUI.
 - For manual regeneration details, follow `data/TAG_GENERATION.md`.

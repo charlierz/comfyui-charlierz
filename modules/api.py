@@ -6,7 +6,9 @@ from typing import Any
 import server
 from aiohttp import web
 
-from .llama_cpp_client import get_json as llama_get_json
+from .llama_cpp_client import TABBYAPI as LLAMA_TABBYAPI
+from .llama_cpp_client import list_models as llama_list_models
+from .llama_cpp_client import unload_tabby_model
 from .llama_cpp_client import normalize_server_url as normalize_llama_url
 from .llama_cpp_client import post_json as llama_post_json
 from .prompt_catalog import (
@@ -268,8 +270,9 @@ def clear_api_caches() -> None:
 @server.PromptServer.instance.routes.get("/charlierz-llama-cpp/models")
 async def get_llama_cpp_models(request):
     server_url = str(request.query.get("server_url", "http://127.0.0.1:8080"))
+    backend = str(request.query.get("backend", ""))
     try:
-        models = llama_get_json(f"{normalize_llama_url(server_url)}/models")
+        models = llama_list_models(server_url, backend)
         return web.json_response(models)
     except (RuntimeError, ValueError) as e:
         return web.json_response({"error": str(e)}, status=400)
@@ -288,6 +291,9 @@ async def unload_llama_cpp_model(request):
         return web.json_response({"error": "Missing model"}, status=400)
 
     try:
+        if payload.get("backend") == LLAMA_TABBYAPI:
+            unload_tabby_model(server_url)
+            return web.json_response({"success": True})
         result = llama_post_json(
             f"{normalize_llama_url(server_url)}/models/unload",
             {"model": model},

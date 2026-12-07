@@ -7,17 +7,27 @@ from PIL import Image
 
 try:
     from ..modules.llama_cpp_client import (
+        BACKENDS,
+        LLAMA_CPP,
+        TABBYAPI,
         get_json,
+        load_tabby_model,
         normalize_server_url,
         post_json,
         unload_model,
+        unload_tabby_model,
     )
 except ImportError:
     from modules.llama_cpp_client import (
+        BACKENDS,
+        LLAMA_CPP,
+        TABBYAPI,
         get_json,
+        load_tabby_model,
         normalize_server_url,
         post_json,
         unload_model,
+        unload_tabby_model,
     )
 
 
@@ -64,6 +74,14 @@ class LlamaCppChat:
                         "tooltip": "JSON Schema for the reply; the server constrains output to it.",
                     },
                 ),
+                "backend": (
+                    list(BACKENDS),
+                    {
+                        "default": LLAMA_CPP,
+                        "tooltip": "tabbyapi loads the model before the request; with "
+                        "unload_after_run it fails unless the model's VRAM is released.",
+                    },
+                ),
             },
         }
 
@@ -89,6 +107,7 @@ class LlamaCppChat:
         timeout_seconds,
         unload_after_run,
         json_schema="",
+        backend=LLAMA_CPP,
     ):
         server_url = normalize_server_url(server_url)
         model = model.strip()
@@ -106,7 +125,10 @@ class LlamaCppChat:
             reasoning=reasoning,
             seed=seed,
             json_schema=json_schema,
+            backend=backend,
         )
+        if backend == TABBYAPI:
+            return _tabby_chat(server_url, model, payload, timeout_seconds, unload_after_run)
 
         try:
             response = post_json(
@@ -120,6 +142,33 @@ class LlamaCppChat:
         finally:
             if unload_after_run:
                 unload_model(server_url, model, min(timeout_seconds, 60))
+
+
+def _tabby_chat(server_url, model, payload, timeout_seconds, unload_after_run):
+    """Load, chat, and with unload_after_run fail unless TabbyAPI released the model."""
+    unload_timeout = min(timeout_seconds, 60)
+
+    try:
+        load_tabby_model(server_url, model, timeout_seconds)
+        response = post_json(
+            f"{server_url}/v1/chat/completions",
+            payload,
+            timeout_seconds,
+        )
+        content = _extract_chat_content(response)
+        usage = _extract_usage(response)
+    except Exception:
+        if unload_after_run:
+            try:
+                unload_tabby_model(server_url, unload_timeout)
+            except Exception as exc:
+                print(f"[charlierz] Failed to unload TabbyAPI model {model}: {exc}")
+        raise
+
+    # A model left resident would starve the next ComfyUI model of VRAM
+    if unload_after_run:
+        unload_tabby_model(server_url, unload_timeout)
+    return (content, json.dumps(usage, ensure_ascii=False, indent=2))
 
 
 class LlamaCppVisionChat:
@@ -240,20 +289,23 @@ class LlamaCppVisionChat:
                 unload_model(server_url, model, min(timeout_seconds, 60))
 
 
-
 def _build_chat_payload(
     model: str,
     messages: list[dict[str, Any]],
     reasoning: bool,
     seed: int,
     json_schema: str = "",
+    backend: str = LLAMA_CPP,
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "model": model,
         "messages": messages,
-        "reasoning": "on" if reasoning else "off",
         "chat_template_kwargs": {"enable_thinking": reasoning},
     }
+    # TabbyAPI rejects llama.cpp's reasoning field; the template flag covers it
+    if backend != TABBYAPI:
+        payload["reasoning"] = "on" if reasoning else "off"
+
     if seed >= 0:
         payload["seed"] = seed
     if json_schema and json_schema.strip():
