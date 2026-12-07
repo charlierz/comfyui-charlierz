@@ -42,6 +42,25 @@ class NaturalKeyTest(unittest.TestCase):
             ],
         )
 
+    def test_lists_folders_before_files_at_each_level(self):
+        names = [
+            "anima-turbo.safetensors",
+            "anima/zeta.safetensors",
+            "anima/char/frieren.safetensors",
+            "Zimage/style.safetensors",
+            "Hyper-SDXL.safetensors",
+        ]
+        self.assertEqual(
+            sorted(names, key=natural_key),
+            [
+                "anima/char/frieren.safetensors",
+                "anima/zeta.safetensors",
+                "Zimage/style.safetensors",
+                "anima-turbo.safetensors",
+                "Hyper-SDXL.safetensors",
+            ],
+        )
+
     def test_names_differing_only_in_case_sort_deterministically(self):
         self.assertEqual(
             sorted(["lora.pt", "LORA.pt"], key=natural_key), ["LORA.pt", "lora.pt"]

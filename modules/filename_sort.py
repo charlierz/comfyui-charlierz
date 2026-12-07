@@ -1,4 +1,4 @@
-"""Sort ComfyUI's model and LoRA lists like a file manager: ignoring case, with numbers in numeric order.
+"""Sort ComfyUI's model and LoRA lists like a file manager: folders first, ignoring case, numbers by value.
 
 ComfyUI sorts these lists with plain `sorted()`, which puts every uppercase name before any lowercase one
 and `v10` before `v2`. Every list passes through `folder_paths.get_filename_list_`, so wrapping it reorders
@@ -13,16 +13,24 @@ from types import ModuleType
 from typing import Any
 
 _DIGITS = re.compile(r"(\d+)")
+_SEPARATORS = re.compile(r"[/\\]")
 
 
-def natural_key(name: str) -> tuple[list[str | int], str]:
-    """Sort key: text chunks compared without case, digit runs compared as numbers, the name breaking ties."""
+def _part_key(part: str) -> list[str | int]:
     # re.split with a capture group alternates text and digits, starting with text, so chunk types line up.
-    chunks: list[str | int] = [
+    return [
         int(chunk) if i % 2 else chunk.casefold()
-        for i, chunk in enumerate(_DIGITS.split(name))
+        for i, chunk in enumerate(_DIGITS.split(part))
     ]
-    return chunks, name
+
+
+def natural_key(name: str) -> tuple[list[tuple[bool, list[str | int]]], str]:
+    """Sort key for a relative path: at each level folders come before files, text is compared without
+    case and digit runs as numbers. The name itself breaks ties."""
+    *folders, file = _SEPARATORS.split(name)
+    parts = [(False, _part_key(folder)) for folder in folders]
+    parts.append((True, _part_key(file)))
+    return parts, name
 
 
 def install_natural_sort(module: ModuleType | None = None) -> None:
